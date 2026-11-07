@@ -343,6 +343,22 @@ mod tests {
         assert_eq!(char_to_keysym('\u{85}'), None);
     }
 
+    /// Characters a Mac Option / Windows AltGr user types (plus astral ones):
+    /// each must map to a keysym that may be bound to a spare keycode, and back.
+    #[test]
+    fn composed_and_astral_chars_are_injectable() {
+        for ch in "é™@€£ñüß©®°§|\\{}[]~ŧ≠‰˙ł😀𝄞".chars() {
+            let ks = char_to_keysym(ch).unwrap_or_else(|| panic!("{ch} has no keysym"));
+            assert!(keysym_allowed_for_binding(ks), "{ch} {ks:#x} not bindable");
+            assert!(!keysym_forbidden(ks), "{ch}");
+            assert_eq!(keysym_to_char(ks), Some(ch), "{ch} roundtrip");
+        }
+        assert_eq!(char_to_keysym('™'), Some(0x0100_2122));
+        assert_eq!(char_to_keysym('😀'), Some(0x0101_f600));
+        // Combining dead-key accents sent on their own are still typeable.
+        assert_eq!(char_to_keysym('\u{301}'), Some(0x0100_0301));
+    }
+
     #[test]
     fn keysyms_to_chars() {
         assert_eq!(keysym_to_char(0x61), Some('a'));

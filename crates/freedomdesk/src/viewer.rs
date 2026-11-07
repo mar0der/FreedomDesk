@@ -712,27 +712,7 @@ fn spawn_reader(
     });
 }
 
-#[derive(Default, Clone, Copy, PartialEq)]
-struct Mods {
-    shift: bool,
-    ctrl: bool,
-    alt: bool,
-    sup: bool,
-}
-
-impl From<egui::Modifiers> for Mods {
-    fn from(m: egui::Modifiers) -> Self {
-        // macOS Cmd acts as Ctrl on the (Linux/Windows) host, so Cmd+C/V/T do what a Mac user expects.
-        // Super isn't reported by egui on Linux/Windows; reserved for a future "send Super" toolbar action.
-        Self { shift: m.shift, ctrl: m.ctrl || m.mac_cmd, alt: m.alt, sup: false }
-    }
-}
-
-/// Viewer-only shortcuts are Ctrl+Alt (Control+Option on a Mac) + key/scroll; never forwarded.
-/// Windows reports AltGr as Ctrl+Alt, so there the chord is Ctrl+Alt+Shift (AltGr typing must work).
-fn is_view_hotkey(m: egui::Modifiers) -> bool {
-    m.ctrl && m.alt && !m.mac_cmd && (!cfg!(windows) || m.shift)
-}
+use keymap::{CharKey, Mods, Platform};
 
 /// Maps between the window (egui points) and the remote screen (pixels).
 #[derive(Clone, Copy)]
@@ -781,6 +761,8 @@ pub struct ViewerApp {
     pending_move: Option<(u16, u16)>,
     last_pos: Option<(u16, u16)>,
     mods: Mods,
+    /// Deferred Ctrl+Alt+key (Windows AltGr ambiguity), see `CharKey::Defer`.
+    pending_char: Option<(u32, Mods)>,
     buttons_down: Vec<egui::PointerButton>,
     scroll_acc: egui::Vec2,
     zoom_acc: f32,
@@ -961,7 +943,7 @@ impl ViewerApp {
                     let Some(b) = map_button(button) else { continue };
                     if pressed {
                         let Some(n) = self.norm(pos) else { continue };
-                        self.sync_mods(modifiers.into());
+                        self.sync_mods(Mods::full(modifiers));
                         self.pending_move = Some(n);
                         self.flush_move();
                         self.buttons_down.push(button);
@@ -980,7 +962,7 @@ impl ViewerApp {
                     };
                     let pointer = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(self.xf.rect.center());
                     log::trace!("wheel {delta:?} {unit:?} mods={modifiers:?}");
-                    if is_view_hotkey(modifiers) {
+                    if keymap::is_view_hotkey(Platform::current(), modifiers) {
                         self.zoom_acc += delta.y * scale;
                         let notches = self.zoom_acc.trunc();
                         if notches != 0.0 {
@@ -992,7 +974,7 @@ impl ViewerApp {
                     if self.norm(pointer).is_none() {
                         continue;
                     }
-                    self.sync_mods(modifiers.into());
+                    self.sync_mods(Mods::full(modifiers));
                     self.scroll_acc += delta * scale;
                     let dx = self.scroll_acc.x.trunc();
                     let dy = self.scroll_acc.y.trunc();
@@ -1011,20 +993,37 @@ impl ViewerApp {
                 // key-ups are ignored: no stuck keys if Ctrl is released first or
                 // the link stalls, and no double auto-repeat.
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                    if is_view_hotkey(modifiers) && self.view_hotkey(key, ppp) {
+                    if keymap::is_view_hotkey(Platform::current(), modifiers) && self.view_hotkey(key, ppp) {
                         continue;
                     }
-                    self.sync_mods(modifiers.into());
-                    let shortcut = modifiers.ctrl || modifiers.alt || modifiers.mac_cmd;
+                    let p = Platform::current();
+                    self.flush_pending_char();
                     if let Some(ks) = keymap::special(key) {
+                        self.sync_mods(Mods::full(modifiers));
                         self.tap(ks);
-                    } else if let Some(ks) = keymap::character(key).filter(|_| shortcut) {
-                        self.tap(ks);
+                    } else if let Some(ks) = keymap::character(key) {
+                        // Option+key (macOS) / AltGr+key (Windows) compose text: the host
+                        // must not see Alt held, and the character comes from `Text`.
+                        match keymap::char_key_plan(p, modifiers) {
+                            CharKey::Skip => self.sync_mods(self.idle_mods(modifiers)),
+                            CharKey::Tap => {
+                                self.sync_mods(Mods::full(modifiers));
+                                self.tap(ks);
+                            }
+                            CharKey::Defer => {
+                                self.sync_mods(self.idle_mods(modifiers));
+                                self.pending_char = Some((ks, Mods::full(modifiers)));
+                            }
+                        }
+                    } else {
+                        self.sync_mods(Mods::full(modifiers));
                     }
                 }
-                egui::Event::Text(t) => {
-                    if !(frame_mods.ctrl || frame_mods.alt || frame_mods.mac_cmd) {
-                        self.flush_move();
+                egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
+                    if keymap::text_allowed(Platform::current(), frame_mods) {
+                        self.pending_char = None; // it was AltGr typing, not a shortcut
+                        // Composing modifiers (Option / AltGr) must not be held on the host.
+                        self.sync_mods(self.idle_mods(frame_mods));
                         for ch in t.chars() {
                             self.send(InputEvent::Text { ch });
                         }
@@ -1038,8 +1037,29 @@ impl ViewerApp {
                 _ => {}
             }
         }
-        self.sync_mods(frame_mods.into());
+        self.flush_pending_char();
+        self.sync_mods(self.idle_mods(frame_mods));
         self.flush_move();
+    }
+
+    /// Modifiers to keep held on the host for this frame's state (see `Mods::idle`).
+    fn idle_mods(&self, m: egui::Modifiers) -> Mods {
+        Mods::idle(Platform::current(), m, !self.buttons_down.is_empty())
+    }
+
+    /// A deferred Ctrl+Alt+key that no `Text` event claimed is a real shortcut.
+    fn flush_pending_char(&mut self) {
+        if let Some((ks, mods)) = self.pending_char.take() {
+            self.sync_mods(mods);
+            self.tap(ks);
+        }
+    }
+
+    /// One-shot chord from the toolbar; modifiers are released right after.
+    fn chord(&mut self, mods: Mods, keysym: u32) {
+        self.sync_mods(mods);
+        self.tap(keysym);
+        self.sync_mods(Mods::default());
     }
 
     /// Ctrl+Alt + 0 / 1 / = / - / arrows. Returns true if consumed.
@@ -1064,7 +1084,7 @@ impl ViewerApp {
     }
 
     fn shortcut_tap(&mut self, c: char, m: egui::Modifiers) {
-        let mut want: Mods = m.into();
+        let mut want = Mods::full(m);
         if !want.ctrl && !want.sup {
             want.ctrl = true;
         }
@@ -1207,6 +1227,13 @@ impl ViewerApp {
                             let c = self.xf.rect.center();
                             self.zoom_at(1.25, c);
                         }
+                        if clicked(ui.button("Ctrl+Alt+Del")) {
+                            let m = Mods { ctrl: true, alt: true, ..Mods::default() };
+                            self.chord(m, 0xffff);
+                        }
+                        if clicked(ui.button("Super")) {
+                            self.chord(Mods::default(), keymap::SUPER_L);
+                        }
                         if clicked(ui.button("Disconnect")) {
                             self.user_disconnect = true;
                             self.leave = true;
@@ -1263,6 +1290,7 @@ impl ViewerApp {
             pending_move: None,
             last_pos: None,
             mods: Mods::default(),
+            pending_char: None,
             buttons_down: Vec::new(),
             scroll_acc: egui::Vec2::ZERO,
             zoom_acc: 0.0,

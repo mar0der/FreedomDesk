@@ -56,7 +56,7 @@ No merge to main, tag or release without Petar's OK. Decisions: outbox/DECISIONS
 ## Known gaps
 - the20th streams ~0.2-1 fps while its TV is off (no lit output; no EDID pin by design).
 - Session change (greeter ↔ desktop) drops the viewer; reconnect by hand until H2 (auto-reconnect).
-- Windows AltGr / macOS Option characters not forwarded; consent dialog not killed if the viewer leaves.
+- macOS Option / Windows AltGr typing: fixed in `keyboard-polish`, needs a real-keyboard check (egui-winit may still drop AltGr Text on Windows). Consent dialog not killed if the viewer leaves.
 - .app is not notarised: first launch needs `xattr -dr com.apple.quarantine` or "Open Anyway".
 
 ## Notes
