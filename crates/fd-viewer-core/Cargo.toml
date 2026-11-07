@@ -1,0 +1,20 @@
+[package]
+name = "fd-viewer-core"
+description = "FreedomDesk UI-free viewer session + C ABI (for the iOS app and other non-egui shells)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+fd-proto.workspace = true
+fd-crypto.workspace = true
+fd-codec.workspace = true
+
+[dev-dependencies]
+fd-capture.workspace = true
