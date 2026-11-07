@@ -930,7 +930,13 @@ impl ViewerApp {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        let (events, frame_mods, ppp) = ctx.input(|i| (i.events.clone(), i.modifiers, i.pixels_per_point));
+        let (events, frame_mods, ppp, focused) =
+            ctx.input(|i| (i.events.clone(), i.modifiers, i.pixels_per_point, i.focused));
+        // Modifiers as of the latest key/button event: a `Text` belongs to the key that
+        // produced it, not to the (possibly already released) end-of-frame state.
+        let mut ev_mods = frame_mods;
+        // A consumed viewer hotkey must not also type its character.
+        let mut hotkey_frame = false;
         for ev in events {
             match ev {
                 egui::Event::PointerMoved(p) => {
@@ -940,6 +946,7 @@ impl ViewerApp {
                     }
                 }
                 egui::Event::PointerButton { pos, button, pressed, modifiers } => {
+                    ev_mods = modifiers;
                     let Some(b) = map_button(button) else { continue };
                     if pressed {
                         let Some(n) = self.norm(pos) else { continue };
@@ -993,7 +1000,10 @@ impl ViewerApp {
                 // key-ups are ignored: no stuck keys if Ctrl is released first or
                 // the link stalls, and no double auto-repeat.
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    ev_mods = modifiers;
+                    hotkey_frame = false;
                     if keymap::is_view_hotkey(Platform::current(), modifiers) && self.view_hotkey(key, ppp) {
+                        hotkey_frame = true;
                         continue;
                     }
                     let p = Platform::current();
@@ -1019,11 +1029,12 @@ impl ViewerApp {
                         self.sync_mods(Mods::full(modifiers));
                     }
                 }
+                egui::Event::Key { modifiers, .. } => ev_mods = modifiers, // key-up
                 egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
-                    if keymap::text_allowed(Platform::current(), frame_mods) {
+                    if !hotkey_frame && keymap::text_allowed(Platform::current(), ev_mods) {
                         self.pending_char = None; // it was AltGr typing, not a shortcut
                         // Composing modifiers (Option / AltGr) must not be held on the host.
-                        self.sync_mods(self.idle_mods(frame_mods));
+                        self.sync_mods(self.idle_mods(ev_mods));
                         for ch in t.chars() {
                             self.send(InputEvent::Text { ch });
                         }
@@ -1038,7 +1049,9 @@ impl ViewerApp {
             }
         }
         self.flush_pending_char();
-        self.sync_mods(self.idle_mods(frame_mods));
+        // Unfocused: egui keeps reporting the last modifiers; don't re-press them on the host.
+        let want = if focused { self.idle_mods(frame_mods) } else { Mods::default() };
+        self.sync_mods(want);
         self.flush_move();
     }
 
