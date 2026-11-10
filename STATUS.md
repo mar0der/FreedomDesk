@@ -1,6 +1,6 @@
 # STATUS — FreedomDesk PO (the21th)
 
-_Last updated: 2026-11-07 ~12:00 Dubai (PO `freedomdesk-po`)_
+_Last updated: 2026-11-10 (PO `freedomdesk-po`, restarted; SPEC re-read, inbox empty)_
 
 ## Now
 - **GUI launcher shipped** (Petar 2026-11-07 "no terminal"): `freedomdesk` with no args / **FreedomDesk.app** (macOS aarch64, CI artifact, ad-hoc signed) opens a machine list (add/edit/remove, quick connect), first-connect fingerprint check, session in the same window, Disconnect → back. Reviewed by a sub-agent; 9 findings fixed.
@@ -10,13 +10,23 @@ _Last updated: 2026-11-07 ~12:00 Dubai (PO `freedomdesk-po`)_
 - **v0.1.0-alpha.2 published** (pre-release, Petar OK 11:36): tag → 6cdf075, .app zip + CLI tarballs + sha256. Notes via `.github/release-notes/<tag>.md` (workflow `release-notes.yml`).
 - Mac swap to the v2/GUI build: Guardian.
 
+## Feature branches (not on main; main = bd2e64f)
+| Branch | State |
+|---|---|
+| `agent-interface` | **pushed** (ad04be3, Petar OK): `freedomdesk agent` CLI + `freedomdesk mcp` stdio server (H4 first cut), read-only default, agent.toml opt-in, kill switch, security-reviewed. Policy mode OFF by default: a shell-capable agent can bypass the allow-list (documented). Untested against real host/X/clients. Based on `clipboard`. |
+| `clipboard` | local: opt-in text clipboard sync, capability-negotiated |
+| `keyboard-polish` | local: Mac Option / AltGr text, Ctrl+Alt+Del + Super buttons; Windows AltGr gap remains |
+| `ios-viewer` | local: `fd-viewer-core` (C ABI, gestures) + plan; no iOS build possible here |
+No merge to main, tag or release without Petar's OK. Decisions: outbox/DECISIONS.md (D1–D20).
+
 ## Milestones
 | M | Goal | State |
 |---|------|-------|
 | M0–M3 | P0 capture→encode→viewer, crypto, consent, DoS limits | ✅ |
 | GUI | Launcher + saved machines + macOS .app | ✅ CI; Petar test 20 Nov |
 | **H1** | Xorg greeter, no-monitor EDID, root service | ✅ the21th · 🔶 the20th (GDM restart pending) |
-| H2–H6 | Session follow w/o reconnect, scoped perms, agent MCP, Wayland, macOS headless | ⏳ SPEC §16 |
+| H2–H6 | Session follow w/o reconnect, scoped perms, Wayland, macOS headless | ⏳ SPEC §16 |
+| H4 | Agent MCP + CLI | 🔶 branch `agent-interface` (pushed) |
 | M4 | Join code + autostart (service now covers autostart) | ⏳ |
 | I1 / A1–A2 | iPhone viewer, controlling agents (plan only) | 📝 SPEC §17 |
 | M5–M10 | Clipboard/files, relay, Mac/Win hosts, HW encode, packaging/crash reporter | ⏳ |
@@ -29,11 +39,11 @@ _Last updated: 2026-11-07 ~12:00 Dubai (PO `freedomdesk-po`)_
 - OpenH264 from source. ⚠ patent cover only for Cisco's binary — decide before packaging.
 
 ## Blocked / needs Petar or Guardian
-1. Guardian: schedule a GDM restart on the20th (outbox 20261107-1200). Then I verify.
+1. ~~the20th GDM restart~~ done 14:55 on 7 Nov; verified (outbox 20261107-1520): service, X11, limiter option OK; ~0.2 fps while its TV is off (no lit output, expected); TV-on picture check needs a human.
 2. Petar: physical TV check on the21th (1080p shows), and a password login/unlock from the viewer.
 
 ## Known gaps
-- the20th streams ~1 fps while its TV is off until its GDM restart (limiter off then).
+- the20th streams ~0.2-1 fps while its TV is off (no lit output; no EDID pin by design).
 - Session change (greeter ↔ desktop) drops the viewer; reconnect by hand until H2 (auto-reconnect).
 - Windows AltGr / macOS Option characters not forwarded; consent dialog not killed if the viewer leaves.
 - .app is not notarised: first launch needs `xattr -dr com.apple.quarantine` or "Open Anyway".
