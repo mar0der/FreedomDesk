@@ -27,6 +27,7 @@ tungstenite = { version = "0.26", features = ["native-tls"] }
 futures-util = "0.3"
 url = "2"
 http = "1"
+openssl = "0.10"
 fd-relay-proto = { path = "../fd-relay-proto" }
 
 [dev-dependencies]

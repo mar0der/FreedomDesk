@@ -1087,6 +1087,7 @@ dependencies = [
  "futures-util",
  "http",
  "log",
+ "openssl",
  "postcard",
  "serde",
  "sha2",

@@ -7,8 +7,9 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tungstenite::{connect, stream::MaybeTlsStream, Message, WebSocket};
-type WsStream = WebSocket<MaybeTlsStream<TcpStream>>;
+use openssl::ssl::{SslConnector, SslMethod};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::{connect, Message, WebSocket};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -60,12 +61,12 @@ fn tcp_dial(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpS
     join_stream(stream, role, session_id, token)
 }
 
-fn ws_dial(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpStream> {
-    let (mut ws, _resp) = connect(url.as_str()).with_context(|| format!("relay ws {}", url))?;
-    if let MaybeTlsStream::Plain(tcp) = ws.get_mut() {
-        tcp.set_read_timeout(Some(Duration::from_secs(120)))?;
-        tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
-    }
+fn ws_join_loop<S: Read + Write + Send + 'static>(
+    mut ws: WebSocket<S>,
+    role: Role,
+    session_id: &str,
+    token: &str,
+) -> Result<TcpStream> {
     let join = ClientMsg::Join {
         role,
         session_id: session_id.to_string(),
@@ -92,6 +93,38 @@ fn ws_dial(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpSt
             ServerMsg::Error { message } => bail!("relay: {message}"),
         }
     }
+}
+
+fn ws_dial(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpStream> {
+    // Force HTTP/1.1 for WSS: www.petarpetkov.com is HTTP/2, and a default
+    // native-tls ALPN (h2) leaves the handshake hanging so nginx never sees GET.
+    if url.scheme() == "wss" {
+        return wss_dial_http11(url, role, session_id, token);
+    }
+    let (ws, _resp) = connect(url.as_str()).with_context(|| format!("relay ws {}", url))?;
+    ws_join_loop(ws, role, session_id, token)
+}
+
+fn wss_dial_http11(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpStream> {
+    let host = url.host_str().context("relay host")?;
+    let port = url.port().unwrap_or(443);
+    let tcp = TcpStream::connect((host, port)).with_context(|| format!("relay tcp {host}:{port}"))?;
+    tcp.set_nodelay(true)?;
+    tcp.set_read_timeout(Some(Duration::from_secs(120)))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let mut builder = SslConnector::builder(SslMethod::tls()).context("tls connector")?;
+    builder.set_alpn_protos(b"\x08http/1.1").context("alpn http/1.1")?;
+    let tls = builder
+        .build()
+        .connect(host, tcp)
+        .with_context(|| format!("relay tls {host}"))?;
+    let request = url
+        .as_str()
+        .into_client_request()
+        .context("ws request")?;
+    let (ws, _resp) = tungstenite::client(request, tls)
+        .map_err(|e| anyhow::anyhow!("relay ws {url}: {e}"))?;
+    ws_join_loop(ws, role, session_id, token)
 }
 
 /// Length-prefixed control frame on raw TCP after connection.
@@ -128,7 +161,7 @@ fn bridge_local_tcp(mut relay: TcpStream) -> Result<TcpStream> {
     Ok(client)
 }
 
-fn bridge_local_ws(ws: WsStream) -> Result<TcpStream> {
+fn bridge_local_ws<S: Read + Write + Send + 'static>(ws: WebSocket<S>) -> Result<TcpStream> {
     let listener = TcpListener::bind("127.0.0.1:0").context("loopback listener")?;
     let addr = listener.local_addr()?;
     let client = TcpStream::connect(addr)?;
@@ -154,7 +187,7 @@ fn copy_bidirectional_tcp(mut a: TcpStream, mut b: TcpStream) {
     let _ = t.join();
 }
 
-fn copy_bidirectional_ws(mut tcp: TcpStream, ws: Arc<Mutex<WsStream>>) {
+fn copy_bidirectional_ws<S: Read + Write + Send + 'static>(mut tcp: TcpStream, ws: Arc<Mutex<WebSocket<S>>>) {
     let mut tcp_in = tcp.try_clone().expect("loopback tcp clone");
     let ws_read = ws.clone();
     let t = thread::spawn(move || {
