@@ -34,6 +34,12 @@ pub struct ViewArgs {
     /// Trust and pin an unknown host key without asking (non-interactive use).
     #[arg(long)]
     trust_new: bool,
+    #[arg(long, value_name = "URL")]
+    relay: Option<String>,
+    #[arg(long)]
+    relay_session: Option<String>,
+    #[arg(long)]
+    relay_token: Option<String>,
     /// Headless latency probe: move the HOST's pointer N times and measure
     /// input→pointer-echo and input→next-video-frame latency. Moves the real pointer!
     #[arg(long, default_value_t = 0)]
@@ -60,6 +66,7 @@ pub struct ConnectOpts {
     pub host: String,
     pub expect_fingerprint: Option<String>,
     pub name: Option<String>,
+    pub relay: Option<crate::relay::RelayConnect>,
 }
 
 /// First connection to a host whose key we have never seen.
@@ -100,7 +107,12 @@ impl ConnectUi for TermUi {
 }
 
 pub fn run(dir: &Path, args: ViewArgs) -> Result<()> {
-    let opts = ConnectOpts { host: args.host.clone(), expect_fingerprint: args.expect_fingerprint.clone(), name: args.name.clone() };
+    let opts = ConnectOpts {
+        host: args.host.clone(),
+        expect_fingerprint: args.expect_fingerprint.clone(),
+        name: args.name.clone(),
+        relay: relay_opts_from_args(&args, &args.host),
+    };
     let conn = connect(dir, &opts, &mut TermUi { trust_new: args.trust_new })?;
     if args.headless {
         headless(conn, args.frames, args.seconds, args.probe_input)
@@ -128,16 +140,44 @@ fn split_host(s: &str) -> (String, u16) {
     }
 }
 
+fn relay_opts_from_args(args: &ViewArgs, host_field: &str) -> Option<crate::relay::RelayConnect> {
+    if let Some(url) = args.relay.clone() {
+        let session = args.relay_session.clone()?;
+        let token = args.relay_token.clone()?;
+        return Some(crate::relay::RelayConnect { url, session_id: session, token });
+    }
+    if let Some((_url, mut rc)) = crate::relay::parse_relay_address(host_field) {
+        if let Some(tok) = args.relay_token.clone() {
+            rc.token = tok;
+        }
+        Some(rc)
+    } else {
+        None
+    }
+}
+
 pub fn connect(dir: &Path, args: &ConnectOpts, ui: &mut dyn ConnectUi) -> Result<Connected> {
     let identity = load_identity(dir)?;
     let (host, port) = split_host(args.host.trim());
-    let addr = (host.as_str(), port)
-        .to_socket_addrs()
-        .with_context(|| format!("resolving {host}"))?
-        .next()
-        .ok_or_else(|| anyhow!("{host} did not resolve"))?;
-    ui.status(&format!("Connecting to {addr} …"));
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).with_context(|| format!("connecting to {addr}"))?;
+    let label = if let Some(r) = &args.relay {
+        // Stable pin key: no `://` (some parsers treat it as a URL).
+        format!("relay+{}", r.session_id)
+    } else {
+        format!("{host}:{port}")
+    };
+
+    let stream = if let Some(relay) = &args.relay {
+        ui.status(&format!("Dialing relay {} …", relay.url));
+        crate::relay::dial(fd_relay_proto::Role::Viewer, relay)?
+    } else {
+        let addr = (host.as_str(), port)
+            .to_socket_addrs()
+            .with_context(|| format!("resolving {host}"))?
+            .next()
+            .ok_or_else(|| anyhow!("{host} did not resolve"))?;
+        ui.status(&format!("Direct connect to {addr} …"));
+        TcpStream::connect_timeout(&addr, Duration::from_secs(10)).with_context(|| format!("connecting to {addr}"))?
+    };
     if let Ok(s) = stream.try_clone() {
         ui.cancel_handle(fd_crypto::ShutdownHandle::from(s));
     }
@@ -153,7 +193,6 @@ pub fn connect(dir: &Path, args: &ConnectOpts, ui: &mut dyn ConnectUi) -> Result
             bail!("HOST KEY MISMATCH: expected {exp}, host presented {host_fp}. Refusing to connect.");
         }
     }
-    let label = format!("{host}:{port}");
     let kh_path = dir.join("known_hosts");
     let mut kh = KnownHosts::load(&kh_path)?;
     match kh.check(&label, &session.remote_public) {

@@ -6,6 +6,8 @@ members = [
     "crates/fd-capture",
     "crates/fd-codec",
     "crates/fd-input",
+    "crates/fd-relay-proto",
+    "crates/fd-relay",
     "crates/freedomdesk",
 ]
 

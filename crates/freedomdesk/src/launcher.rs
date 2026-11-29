@@ -264,7 +264,13 @@ impl FdApp {
         let (tx, rx) = mpsc::channel();
         let cancel: Cancel = Arc::default();
         let mut ui = GuiUi { tx: tx.clone(), ctx: ctx.clone(), cancel: cancel.clone() };
-        let opts = ConnectOpts { host: machine.address.clone(), expect_fingerprint: machine.fingerprint.clone(), name: None };
+        let relay = crate::relay::parse_relay_address(&machine.address).map(|(_, r)| r);
+        let opts = ConnectOpts {
+            host: machine.address.clone(),
+            expect_fingerprint: machine.fingerprint.clone(),
+            name: None,
+            relay,
+        };
         let dir = self.dir.clone();
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
@@ -511,6 +517,11 @@ impl FdApp {
                 ui.add_space(8.0);
                 ui.spinner();
                 ui.add_space(8.0);
+                if c.machine.address.starts_with("relay://") {
+                    ui.label(egui::RichText::new("Via relay").weak());
+                } else {
+                    ui.label(egui::RichText::new("Direct").weak());
+                }
                 ui.label(&c.status);
                 ui.add_space(12.0);
                 cancel = ui.button("Cancel").clicked();

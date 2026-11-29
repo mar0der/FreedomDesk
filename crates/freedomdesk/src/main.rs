@@ -6,11 +6,12 @@ mod host;
 mod keymap;
 mod launcher;
 mod netpolicy;
+mod relay;
 #[cfg(target_os = "linux")]
 mod service;
 mod viewer;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -41,6 +42,17 @@ enum Cmd {
     /// desktop) and host it as that session's user. Linux, X11.
     #[cfg(target_os = "linux")]
     Service(service::ServiceArgs),
+    /// Run a self-hosted session relay (see `fd-relay` binary).
+    Relay {
+        /// Listen address (localhost / LAN / Tailscale).
+        #[arg(long, default_value = "127.0.0.1:47880")]
+        listen: std::net::SocketAddr,
+        /// `SESSION:HOST_TOKEN:VIEWER_TOKEN` (repeatable).
+        #[arg(long)]
+        pair: Vec<String>,
+        #[arg(long, value_name = "PATH")]
+        pairing_file: Option<PathBuf>,
+    },
     /// (internal) Show the host-side consent dialog. Exit code 0 = allowed.
     #[command(hide = true)]
     Consent(consent::ConsentArgs),
@@ -79,8 +91,37 @@ fn main() -> Result<()> {
         Cmd::Host(a) => host::run(&dir, a),
         Cmd::View(a) => viewer::run(&dir, a),
         Cmd::Authorize(a) => authorized::run(&dir, a),
+        Cmd::Relay { listen, pair, pairing_file } => run_relay(listen, pair, pairing_file),
         Cmd::Consent(a) => consent::run(a),
         #[cfg(target_os = "linux")]
         Cmd::Service(a) => service::run(&dir, a),
     }
+}
+
+fn run_relay(listen: std::net::SocketAddr, pair: Vec<String>, pairing_file: Option<PathBuf>) -> Result<()> {
+    use fd_relay::pairing::PairingTable;
+    use fd_relay::server::RelayServer;
+    use std::sync::Arc;
+    let table = Arc::new(PairingTable::new());
+    if let Some(path) = &pairing_file {
+        let loaded = PairingTable::load_file(path)?;
+        for (session, (h, v)) in loaded.sessions() {
+            table.insert(&session, &h, &v)?;
+        }
+    }
+    for p in pair {
+        let mut it = p.splitn(3, ':');
+        let (Some(s), Some(h), Some(v)) = (it.next(), it.next(), it.next()) else {
+            anyhow::bail!("--pair expected SESSION:HOST_TOKEN:VIEWER_TOKEN");
+        };
+        table.insert(s, h, v)?;
+    }
+    if table.is_empty() {
+        anyhow::bail!("no relay sessions configured");
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("tokio")?;
+    rt.block_on(RelayServer::new(listen, table).run())
 }

@@ -1,0 +1,33 @@
+[package]
+name = "fd-relay"
+description = "FreedomDesk self-hosted session relay (opaque E2E tunnel)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "fd-relay"
+path = "src/bin/fd-relay.rs"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+serde.workspace = true
+postcard.workspace = true
+clap.workspace = true
+data-encoding.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tokio-tungstenite = "0.26"
+tungstenite = { version = "0.26", features = ["native-tls"] }
+futures-util = "0.3"
+url = "2"
+http = "1"
+fd-relay-proto = { path = "../fd-relay-proto" }
+
+[dev-dependencies]
+tempfile = "3"

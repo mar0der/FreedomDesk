@@ -56,6 +56,13 @@ pub struct HostArgs {
     /// Default: <config>/audit.log
     #[arg(long, value_name = "PATH")]
     audit_log: Option<PathBuf>,
+    /// Outbound relay URL (`ws://`, `wss://`, or `tcp://` for tests).
+    #[arg(long, value_name = "URL")]
+    relay: Option<String>,
+    #[arg(long)]
+    relay_session: Option<String>,
+    #[arg(long)]
+    relay_token: Option<String>,
 }
 
 struct Shared {
@@ -95,26 +102,16 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
     } else {
         load_identity(dir)?
     };
-    let addr = netpolicy::resolve_bind(args.bind.as_deref(), args.port, args.allow_public_bind)?;
-    let listener = TcpListener::bind(addr).with_context(|| format!("listening on {addr}"))?;
     let host_name = hostname();
-    println!("FreedomDesk host “{host_name}” listening on {addr}");
-    println!("Host fingerprint: {}", identity.fingerprint());
-    println!("Viewer command:   freedomdesk view {addr}");
-    if !args.unattended.is_empty() {
-        println!("Unattended viewers (no consent prompt): {}", args.unattended.join(", "));
-    }
-    let listed = crate::authorized::load(dir);
-    if !listed.is_empty() {
-        println!("Authorised viewers file: {} entr{} (re-read on each connection)", listed.len(), if listed.len() == 1 { "y" } else { "ies" });
-    }
-    let once = args.once;
     let audit_path = args.audit_log.clone().unwrap_or_else(|| dir.join("audit.log"));
+    let once = args.once;
+    println!("Host fingerprint: {}", identity.fingerprint());
+
     let shared = Arc::new(Shared {
-        args,
+        args: args.clone(),
         identity,
-        host_name,
-        audit_path,
+        host_name: host_name.clone(),
+        audit_path: audit_path.clone(),
         config_dir: dir.to_path_buf(),
         busy: AtomicBool::new(false),
         shutting_down: AtomicBool::new(false),
@@ -122,26 +119,46 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
         pre_auth: AtomicUsize::new(0),
         prompt_cooldown: Mutex::new(HashMap::new()),
     });
-    {
-        // Graceful stop: end the session (input thread releases held keys/buttons), then exit.
-        let shared = shared.clone();
-        ctrlc::set_handler(move || {
-            if shared.shutting_down.swap(true, Ordering::SeqCst) {
-                std::process::exit(130); // second signal: give up waiting
+    install_host_signals(shared.clone())?;
+
+    if let Some(relay_url) = &args.relay {
+        let session = args
+            .relay_session
+            .as_deref()
+            .context("--relay requires --relay-session")?;
+        let token = args.relay_token.as_deref().context("--relay requires --relay-token")?;
+        let relay = crate::relay::RelayConnect {
+            url: relay_url.clone(),
+            session_id: session.to_string(),
+            token: token.to_string(),
+        };
+        println!("Registering with relay {relay_url} (session {session}) …");
+        loop {
+            if shared.shutting_down.load(Ordering::SeqCst) {
+                break;
             }
-            log::info!("stopping …");
-            if let Ok(g) = shared.active_socket.lock() {
-                if let Some(h) = g.as_ref() {
-                    h.shutdown(); // unblocks send/recv; input thread then releases held keys
-                }
+            let stream = crate::relay::dial(fd_relay_proto::Role::Host, &relay)?;
+            println!("Relay paired — waiting for secure viewer");
+            if let Err(e) = handle(&shared, stream) {
+                log::warn!("relay session: {e:#}");
             }
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while shared.busy.load(Ordering::SeqCst) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
+            if once {
+                break;
             }
-            std::process::exit(0);
-        })
-        .context("installing signal handler")?;
+        }
+        return Ok(());
+    }
+
+    let addr = netpolicy::resolve_bind(args.bind.as_deref(), args.port, args.allow_public_bind)?;
+    let listener = TcpListener::bind(addr).with_context(|| format!("listening on {addr}"))?;
+    println!("FreedomDesk host “{host_name}” listening on {addr}");
+    println!("Viewer command:   freedomdesk view {addr}");
+    if !args.unattended.is_empty() {
+        println!("Unattended viewers (no consent prompt): {}", args.unattended.join(", "));
+    }
+    let listed = crate::authorized::load(dir);
+    if !listed.is_empty() {
+        println!("Authorised viewers file: {} entr{} (re-read on each connection)", listed.len(), if listed.len() == 1 { "y" } else { "ies" });
     }
     for conn in listener.incoming() {
         let stream = match conn {
@@ -170,6 +187,26 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn install_host_signals(shared: Arc<Shared>) -> Result<()> {
+    ctrlc::set_handler(move || {
+        if shared.shutting_down.swap(true, Ordering::SeqCst) {
+            std::process::exit(130);
+        }
+        log::info!("stopping …");
+        if let Ok(g) = shared.active_socket.lock() {
+            if let Some(h) = g.as_ref() {
+                h.shutdown();
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while shared.busy.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::process::exit(0);
+    })
+    .context("installing signal handler")
 }
 
 /// Decrements the pre-auth counter exactly once (on authorisation or on drop).

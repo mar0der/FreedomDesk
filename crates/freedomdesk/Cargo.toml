@@ -4,6 +4,7 @@ description = "FreedomDesk: open-source remote desktop (host + viewer)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
 
 [dependencies]
 anyhow.workspace = true
@@ -12,11 +13,22 @@ env_logger.workspace = true
 clap.workspace = true
 directories.workspace = true
 ctrlc.workspace = true
-eframe.workspace = true
 fd-proto.workspace = true
 fd-crypto.workspace = true
 fd-capture.workspace = true
 fd-codec.workspace = true
 fd-input.workspace = true
+fd-relay = { path = "../fd-relay" }
+fd-relay-proto = { path = "../fd-relay-proto" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 zeroize.workspace = true
 libc.workspace = true
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+eframe = { workspace = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+eframe = { workspace = true, default-features = false, features = ["default_fonts", "glow"] }
+
+[build-dependencies]
+embed-resource = "2.5"
