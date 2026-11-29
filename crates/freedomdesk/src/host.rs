@@ -3,6 +3,7 @@
 use crate::{consent, load_identity, netpolicy};
 use anyhow::{anyhow, bail, Context, Result};
 use fd_crypto::{normalize_fingerprint, SecureWriter, Session};
+use crate::clipboard;
 use fd_proto::{HostMsg, Rect, ViewerMsg, DEFAULT_PORT, NORM_MAX, PROTOCOL_VERSION};
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -32,6 +33,10 @@ pub struct HostArgs {
     /// Stream the screen but ignore all remote input.
     #[arg(long)]
     view_only: bool,
+    /// Allow text clipboard sync with a viewer that also asks for it (off by
+    /// default). A view-only session never lets the viewer write this clipboard.
+    #[arg(long)]
+    clipboard: bool,
     #[arg(long, default_value_t = 30.0)]
     fps: f32,
     #[arg(long, default_value_t = 1920)]
@@ -119,7 +124,27 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
         pre_auth: AtomicUsize::new(0),
         prompt_cooldown: Mutex::new(HashMap::new()),
     });
-    install_host_signals(shared.clone())?;
+    {
+        // Graceful stop: end the session (input thread releases held keys/buttons), then exit.
+        let shared = shared.clone();
+        ctrlc::set_handler(move || {
+            if shared.shutting_down.swap(true, Ordering::SeqCst) {
+                std::process::exit(130); // second signal: give up waiting
+            }
+            log::info!("stopping …");
+            if let Ok(g) = shared.active_socket.lock() {
+                if let Some(h) = g.as_ref() {
+                    h.shutdown(); // unblocks send/recv; input thread then releases held keys
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while shared.busy.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::process::exit(0);
+        })
+        .context("installing signal handler")?;
+    }
 
     if let Some(relay_url) = &args.relay {
         let session = args
@@ -189,26 +214,6 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
     Ok(())
 }
 
-fn install_host_signals(shared: Arc<Shared>) -> Result<()> {
-    ctrlc::set_handler(move || {
-        if shared.shutting_down.swap(true, Ordering::SeqCst) {
-            std::process::exit(130);
-        }
-        log::info!("stopping …");
-        if let Ok(g) = shared.active_socket.lock() {
-            if let Some(h) = g.as_ref() {
-                h.shutdown();
-            }
-        }
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while shared.busy.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        std::process::exit(0);
-    })
-    .context("installing signal handler")
-}
-
 /// Decrements the pre-auth counter exactly once (on authorisation or on drop).
 struct PreAuthSlot<'a>(Option<&'a AtomicUsize>);
 impl PreAuthSlot<'_> {
@@ -231,9 +236,10 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
     let mut session = fd_crypto::accept(stream, &shared.identity).context("handshake")?;
     let fp = session.remote_fingerprint();
 
+    // `decode_viewer` also accepts an old viewer's Hello without capability bits.
     let hello: ViewerMsg =
-        fd_proto::decode(&session.reader.recv_limited(HELLO_MAX, Some(Instant::now() + HELLO_DEADLINE))?)?;
-    let ViewerMsg::Hello { protocol, viewer_name } = hello else {
+        fd_proto::decode_viewer(&session.reader.recv_limited(HELLO_MAX, Some(Instant::now() + HELLO_DEADLINE))?)?;
+    let ViewerMsg::Hello { protocol, viewer_name, caps: viewer_caps } = hello else {
         bail!("expected Hello");
     };
     let viewer_name = consent::sanitize(&viewer_name, 64);
@@ -283,7 +289,7 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
     }
     slot.release();
 
-    let outcome = stream_session(shared, session, &viewer_name);
+    let outcome = stream_session(shared, session, &viewer_name, viewer_caps);
     let how = match &outcome {
         Ok(()) => "ended".to_string(),
         Err(e) => format!("error: {e:#}"),
@@ -462,7 +468,7 @@ fn out_bounds(args: &HostArgs, r: ViewReq, scale_permille: u32) -> (u32, u32) {
     (w, h)
 }
 
-fn stream_session(shared: &Shared, session: Session, viewer_name: &str) -> Result<()> {
+fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_caps: u32) -> Result<()> {
     let args = &shared.args;
     let mut capturer = fd_capture::open_default().context("opening screen capture")?;
     // The viewer draws the pointer itself (instant feedback); keep it out of the video.
@@ -487,6 +493,13 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str) -> Resul
         }
     };
 
+    // Clipboard: only with --clipboard AND a viewer that asked; view-only never lets it write here.
+    let negotiated = clipboard::host_negotiate(viewer_caps, args.clipboard, injector.is_some());
+    let (clip_send, clip_apply) = clipboard::host_perms(negotiated);
+    let clip_engine = if negotiated != 0 { clipboard::open_engine(clip_send, clip_apply) } else { None };
+    // Only advertise what is actually usable (e.g. the clipboard could not be opened).
+    let negotiated = if clip_engine.is_some() { negotiated } else { 0 };
+
     let Session { mut reader, writer, .. } = session;
     let shutdown = writer.shutdown_handle()?;
     if let Ok(mut g) = shared.active_socket.lock() {
@@ -504,6 +517,7 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str) -> Resul
         screen_height: sh,
         video_width: vw,
         video_height: vh,
+        caps: negotiated,
     })?;
     log::info!("session with {viewer_name} started: screen {sw}x{sh} → video ≤{vw}x{vh} @ {} fps", base_cfg.fps);
 
@@ -515,6 +529,25 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str) -> Resul
     let counters = Arc::new(Counters::default());
     let quality_level = Arc::new(AtomicUsize::new(0));
     let started = Instant::now();
+    let audit_path = shared.audit_path.clone();
+
+    // Clipboard poller (host -> viewer).
+    // Stops the poller on every exit path, including early `?` returns below.
+    let _clip_guard = clipboard::StopOnDrop(stop.clone());
+    let clip_thread = match clip_engine.clone().filter(|_| clip_send) {
+        Some(engine) => {
+            let (writer, audit_path, name) = (writer.clone(), audit_path.clone(), viewer_name.to_string());
+            Some(clipboard::spawn_poller(engine, stop.clone(), move |text| {
+                let n = text.len();
+                let ok = send_on(&writer, &HostMsg::Clipboard { text }).is_ok();
+                if ok {
+                    audit_clipboard(&audit_path, &name, "host_to_viewer", n);
+                }
+                ok
+            })?)
+        }
+        None => None,
+    };
 
     // Input / control thread.
     let input_thread = {
@@ -526,11 +559,14 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str) -> Resul
         let writer = writer.clone();
         let counters = counters.clone();
         let mut injector = injector;
+        let (clip_engine, audit_path, viewer_name) = (clip_engine.clone(), audit_path.clone(), viewer_name.to_string());
         std::thread::Builder::new().name("host-input".into()).spawn(move || {
             let mut size = pack(sw, sh);
             let result = (|| -> Result<()> {
                 loop {
-                    let bytes = reader.recv()?;
+                    // Viewer messages are small; the largest legitimate one is a clipboard
+                    // (capped at CLIPBOARD_MAX_BYTES). Refuse bigger ones before allocating.
+                    let bytes = reader.recv_limited(fd_proto::CLIPBOARD_MAX_BYTES + 64 * 1024, None)?;
                     match fd_proto::decode::<ViewerMsg>(&bytes)? {
                         ViewerMsg::Input(ev) => {
                             counters.inputs.fetch_add(1, Ordering::Relaxed);
@@ -574,6 +610,14 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str) -> Resul
                             writer.lock().map_err(|_| anyhow!("writer poisoned"))?.send(&b)?;
                         }
                         ViewerMsg::Bye => return Ok(()),
+                        ViewerMsg::Clipboard { text } => {
+                            // Only reachable for a viewer that negotiated it; anything else is dropped.
+                            if let Some(n) = clip_engine.as_ref().and_then(|e| e.lock().ok()?.apply(&text)) {
+                                audit_clipboard(&audit_path, &viewer_name, "viewer_to_host", n);
+                            } else {
+                                log::debug!("dropped viewer clipboard ({} bytes)", text.len());
+                            }
+                        }
                         ViewerMsg::Hello { .. } => bail!("unexpected Hello"),
                     }
                 }
@@ -868,6 +912,9 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str) -> Resul
         *g = None;
     }
     let input_result = input_thread.join().map_err(|_| anyhow!("input thread panicked"))?;
+    if let Some(t) = clip_thread {
+        let _ = t.join();
+    }
     let secs = started.elapsed().as_secs_f64().max(0.001);
     log::info!(
         "session with {viewer_name} ended after {seq} frames in {secs:.0} s ({:.1} fps avg, {:.0} kbps avg); \
@@ -904,6 +951,16 @@ fn is_disconnect(e: &anyhow::Error) -> bool {
     })
 }
 
+/// One audit line per clipboard transfer: direction and size only, never the content.
+fn audit_clipboard(path: &Path, viewer: &str, direction: &str, bytes: usize) {
+    let line = format!(
+        "{} viewer=\"{}\" clipboard={direction} bytes={bytes}\n",
+        unix_time(),
+        viewer.replace('"', "'")
+    );
+    write_audit(path, &line);
+}
+
 fn audit(shared: &Shared, peer: &SocketAddr, name: &str, fp: &str, outcome: &str, dur: Duration) {
     let line = format!(
         "{} peer={peer} viewer=\"{}\" fingerprint={fp} outcome=\"{}\" duration_s={}\n",
@@ -912,26 +969,53 @@ fn audit(shared: &Shared, peer: &SocketAddr, name: &str, fp: &str, outcome: &str
         outcome.replace('"', "'"),
         dur.as_secs()
     );
-    if shared.audit_path.as_os_str() == "-" {
+    write_audit(&shared.audit_path, &line);
+}
+
+/// Stop appending to the audit log past this size (one marker line is written instead).
+const AUDIT_CAP: u64 = 10 * 1024 * 1024;
+const AUDIT_FULL_MARKER: &str = "audit log full: further entries are not recorded (rotate or remove this file)\n";
+
+pub(crate) fn write_audit(path: &Path, line: &str) {
+    write_audit_capped(path, line, AUDIT_CAP);
+}
+
+fn write_audit_capped(path: &Path, line: &str, cap: u64) {
+    if path.as_os_str() == "-" {
         log::info!(target: "audit", "{}", line.trim_end());
         return;
     }
     let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
+    opts.create(true).append(true).read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let r = opts
-        .open(&shared.audit_path)
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+    let r = opts.open(path).and_then(|mut f| {
+        let len = f.metadata()?.len();
+        if len >= cap {
+            // Full: write the marker once, then nothing.
+            let tail_from = len.saturating_sub(AUDIT_FULL_MARKER.len() as u64 + 8);
+            let mut tail = Vec::new();
+            {
+                use std::io::{Read, Seek, SeekFrom};
+                f.seek(SeekFrom::Start(tail_from))?;
+                f.read_to_end(&mut tail)?;
+            }
+            if !String::from_utf8_lossy(&tail).contains("audit log full") {
+                f.write_all(AUDIT_FULL_MARKER.as_bytes())?;
+            }
+            return Ok(());
+        }
+        f.write_all(line.as_bytes())
+    });
     if let Err(e) = r {
-        log::warn!("audit log {}: {e}", shared.audit_path.display());
+        log::warn!("audit log {}: {e}", path.display());
     }
 }
 
-fn unix_time() -> u64 {
+pub(crate) fn unix_time() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -1002,6 +1086,20 @@ mod tests {
         assert!(!a.update(0.0, 120, now + Duration::from_secs(9)));
         assert!(a.update(0.0, 140, now + Duration::from_secs(10)));
         assert_eq!(a.level, QUALITY_LEVELS.len() - 2);
+    }
+
+    #[test]
+    fn audit_log_stops_at_the_cap_with_one_marker() {
+        let p = std::env::temp_dir().join(format!("fd-audit-cap-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        for i in 0..20 {
+            write_audit_capped(&p, &format!("line {i:02} xxxxxxxxxx\n"), 100);
+        }
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(text.matches("audit log full").count(), 1, "{text}");
+        assert!(text.contains("line 00") && !text.contains("line 19"), "{text}");
+        assert!(text.len() < 100 + 20 + AUDIT_FULL_MARKER.len());
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

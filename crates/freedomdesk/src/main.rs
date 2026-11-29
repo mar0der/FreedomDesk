@@ -1,15 +1,26 @@
 //! FreedomDesk — one binary that is both host agent and viewer.
 
+#![cfg_attr(
+    all(not(feature = "console"), not(test), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
+
+mod agent;
+#[cfg(test)]
+mod agent_loopback;
 mod authorized;
+mod clipboard;
 mod consent;
 mod host;
 mod keymap;
 mod launcher;
+mod mcp;
 mod netpolicy;
 mod relay;
 #[cfg(target_os = "linux")]
 mod service;
 mod viewer;
+mod win_console;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -22,6 +33,10 @@ struct Cli {
     /// Default: $FREEDOMDESK_CONFIG_DIR or ~/.config/freedomdesk
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
+
+    /// (Windows) Attach a console for logs even when launching the GUI.
+    #[arg(long, global = true, hide = true)]
+    console: bool,
 
     /// No command: open the GUI (saved machines + connect).
     #[command(subcommand)]
@@ -38,6 +53,10 @@ enum Cmd {
     View(viewer::ViewArgs),
     /// Allow a viewer to connect to this host without a consent prompt (unattended).
     Authorize(authorized::AuthorizeArgs),
+    /// Computer control for AI agents: one-shot commands that print JSON.
+    Agent(agent::AgentArgs),
+    /// Run an MCP (Model Context Protocol) server on stdio for AI agents.
+    Mcp,
     /// Run as a root system service: follow the console (login screen or
     /// desktop) and host it as that session's user. Linux, X11.
     #[cfg(target_os = "linux")]
@@ -75,8 +94,9 @@ pub fn load_identity(dir: &std::path::Path) -> Result<fd_crypto::Identity> {
 }
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let cli = Cli::parse();
+    win_console::attach_if_needed(cli.console || cli.cmd.is_some());
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let dir = config_dir(&cli.config_dir);
     let Some(cmd) = cli.cmd else {
         return launcher::run_gui(&dir, None);
@@ -91,6 +111,8 @@ fn main() -> Result<()> {
         Cmd::Host(a) => host::run(&dir, a),
         Cmd::View(a) => viewer::run(&dir, a),
         Cmd::Authorize(a) => authorized::run(&dir, a),
+        Cmd::Agent(a) => std::process::exit(agent::run(&dir, a)),
+        Cmd::Mcp => mcp::run(&dir),
         Cmd::Relay { listen, pair, pairing_file } => run_relay(listen, pair, pairing_file),
         Cmd::Consent(a) => consent::run(a),
         #[cfg(target_os = "linux")]

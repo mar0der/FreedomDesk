@@ -2,14 +2,14 @@
 //! then the remote session in the same window. Used by the macOS .app and by
 //! `freedomdesk` with no arguments on any platform.
 
-use crate::viewer::{self, ConnectOpts, ConnectUi, Connected, TrustPrompt, ViewerApp};
+use crate::viewer::{self, format_connect_error, ConnectOpts, ConnectUi, Connected, ShowResult, TrustPrompt, ViewerApp};
 use anyhow::{bail, Context, Result};
 use eframe::egui;
 use fd_crypto::{normalize_fingerprint, ShutdownHandle};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------ saved machines
 
@@ -163,6 +163,15 @@ struct Connecting {
     status: String,
     trust: Option<(TrustPrompt, Sender<bool>)>,
     cancel: Cancel,
+    /// >0 while auto-reconnecting after a drop.
+    reconnect_attempt: u32,
+    /// Wait until this time before spawning the next dial (backoff).
+    retry_after: Option<Instant>,
+}
+
+fn reconnect_backoff(attempt: u32) -> Duration {
+    let secs = 1u64 << attempt.min(5);
+    Duration::from_secs(secs.min(30))
 }
 
 impl Connecting {
@@ -204,6 +213,8 @@ pub struct FdApp {
     notice: Option<String>,
     /// The machines file exists but could not be read: never overwrite it.
     load_failed: bool,
+    /// Machine for an in-flight or recent session (reconnect after drop).
+    session_machine: Option<(Machine, Option<usize>)>,
 }
 
 const TITLE: &str = "FreedomDesk";
@@ -227,6 +238,7 @@ impl FdApp {
             error,
             notice: None,
             load_failed,
+            session_machine: None,
         };
         if let Some(c) = conn {
             app.enter_session(c, ctx);
@@ -261,31 +273,90 @@ impl FdApp {
     fn start_connect(&mut self, machine: Machine, index: Option<usize>, ctx: &egui::Context) {
         self.error = None;
         self.notice = None;
+        self.spawn_connect(machine, index, 0, None, ctx);
+    }
+
+    fn start_reconnect(&mut self, machine: Machine, index: Option<usize>, reason: &str, ctx: &egui::Context) {
+        self.error = None;
+        self.notice = Some(format!("Session dropped — reconnecting… ({reason})"));
+        self.spawn_connect(machine, index, 1, None, ctx);
+    }
+
+    fn schedule_reconnect(&mut self, machine: Machine, index: Option<usize>, attempt: u32, err: &anyhow::Error, ctx: &egui::Context) {
+        let wait = reconnect_backoff(attempt);
+        let msg = format_connect_error(err);
+        self.spawn_connect(
+            machine,
+            index,
+            attempt,
+            Some(Instant::now() + wait),
+            ctx,
+        );
+        if let Screen::Connecting(c) = &mut self.screen {
+            c.status = format!("{msg} — retry in {}s", wait.as_secs().max(1));
+        }
+    }
+
+    fn spawn_connect(
+        &mut self,
+        machine: Machine,
+        index: Option<usize>,
+        reconnect_attempt: u32,
+        retry_after: Option<Instant>,
+        ctx: &egui::Context,
+    ) {
         let (tx, rx) = mpsc::channel();
         let cancel: Cancel = Arc::default();
-        let mut ui = GuiUi { tx: tx.clone(), ctx: ctx.clone(), cancel: cancel.clone() };
-        let relay = crate::relay::parse_relay_address(&machine.address).map(|(_, r)| r);
+        if retry_after.is_none() {
+            let mut ui = GuiUi { tx: tx.clone(), ctx: ctx.clone(), cancel: cancel.clone() };
+            let relay = crate::relay::parse_relay_address(&machine.address).map(|(_, r)| r);
         let opts = ConnectOpts {
             host: machine.address.clone(),
             expect_fingerprint: machine.fingerprint.clone(),
             name: None,
+            clipboard: false,
             relay,
         };
-        let dir = self.dir.clone();
-        let ctx2 = ctx.clone();
-        std::thread::spawn(move || {
-            let r = viewer::connect(&dir, &opts, &mut ui);
-            let _ = tx.send(WorkerMsg::Done(r));
-            ctx2.request_repaint();
-        });
+            let dir = self.dir.clone();
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                let r = viewer::connect(&dir, &opts, &mut ui);
+                let _ = tx.send(WorkerMsg::Done(r));
+                ctx2.request_repaint();
+            });
+        }
+        let status = if reconnect_attempt > 0 {
+            format!("Reconnecting to {} …", machine.address)
+        } else {
+            format!("Connecting to {} …", machine.address)
+        };
         self.screen = Screen::Connecting(Box::new(Connecting {
-            status: format!("Connecting to {} …", machine.address),
+            status,
             machine,
             index,
             rx,
             trust: None,
             cancel,
+            reconnect_attempt,
+            retry_after,
         }));
+    }
+
+    fn maybe_spawn_delayed_connect(&mut self, ctx: &egui::Context) {
+        let due = match &self.screen {
+            Screen::Connecting(c) => {
+                let Some(until) = c.retry_after else {
+                    return;
+                };
+                if Instant::now() < until {
+                    return;
+                }
+                Some((c.machine.clone(), c.index, c.reconnect_attempt))
+            }
+            _ => None,
+        };
+        let Some((machine, index, attempt)) = due else { return };
+        self.spawn_connect(machine, index, attempt, None, ctx);
     }
 
     /// Drain worker messages. Returns a finished connection, if any.
@@ -302,6 +373,7 @@ impl FdApp {
     }
 
     fn connected(&mut self, conn: Connected, mut machine: Machine, index: Option<usize>, ctx: &egui::Context) {
+        self.session_machine = Some((machine.clone(), index));
         // Remember what we learned: the pinned fingerprint, and quick connects.
         let fp = parse_fingerprint(&conn.host_fingerprint).ok().flatten();
         match index {
@@ -445,7 +517,7 @@ impl FdApp {
                 ui.add(egui::TextEdit::singleline(&mut ed.name).hint_text("Mum's laptop").desired_width(300.0));
                 ui.end_row();
                 ui.label("Address");
-                ui.add(egui::TextEdit::singleline(&mut ed.address).hint_text("100.x.y.z or name[:port]").desired_width(300.0));
+                ui.add(egui::TextEdit::singleline(&mut ed.address).hint_text("100.x.y.z, name[:port], or relay://session@host").desired_width(300.0));
                 ui.end_row();
                 ui.label("Fingerprint");
                 ui.add(egui::TextEdit::singleline(&mut ed.fingerprint).hint_text("optional: XXXX-XXXX-…").font(egui::TextStyle::Monospace).desired_width(300.0));
@@ -568,20 +640,56 @@ impl FdApp {
 
 impl eframe::App for FdApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.maybe_spawn_delayed_connect(ctx);
         if let Some(r) = self.poll_connect() {
-            self.screen = Screen::Launcher;
             match r {
-                Ok((conn, m, i)) => self.connected(conn, m, i, ctx),
-                Err(e) => self.error = Some(format!("Could not connect: {e:#}")),
+                Ok((conn, m, i)) => {
+                    self.notice = None;
+                    self.connected(conn, m, i, ctx);
+                }
+                Err(e) => {
+                    let Screen::Connecting(c) = &self.screen else {
+                        self.screen = Screen::Launcher;
+                        self.error = Some(format_connect_error(&e));
+                        return;
+                    };
+                    if c.reconnect_attempt > 0 {
+                        let attempt = c.reconnect_attempt + 1;
+                        if attempt > 20 {
+                            self.screen = Screen::Launcher;
+                            self.error = Some(format_connect_error(&e));
+                            self.notice = None;
+                        } else {
+                            self.schedule_reconnect(c.machine.clone(), c.index, attempt, &e, ctx);
+                        }
+                    } else {
+                        self.screen = Screen::Launcher;
+                        self.error = Some(format_connect_error(&e));
+                    }
+                }
             }
         }
         match &mut self.screen {
             Screen::Launcher => self.launcher_ui(ctx),
             Screen::Connecting(_) => self.connecting_ui(ctx),
             Screen::Session(v) => {
-                if v.show(ctx) {
-                    self.screen = Screen::Launcher; // drops the session → Bye
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(TITLE.into()));
+                match v.show(ctx) {
+                    ShowResult::Active => {}
+                    ShowResult::Leave => {
+                        self.session_machine = None;
+                        self.screen = Screen::Launcher;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(TITLE.into()));
+                    }
+                    ShowResult::Reconnect(reason) => {
+                        if let Some((m, i)) = self.session_machine.clone() {
+                            self.screen = Screen::Launcher; // drop session threads cleanly
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(TITLE.into()));
+                            self.start_reconnect(m, i, &reason, ctx);
+                        } else {
+                            self.screen = Screen::Launcher;
+                            self.error = Some(reason);
+                        }
+                    }
                 }
             }
         }

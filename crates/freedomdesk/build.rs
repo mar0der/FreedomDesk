@@ -1,6 +1,12 @@
 //! Windows: embed application manifest (asInvoker) and version info for signing-ready builds.
 
 fn main() {
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let console = std::env::var("CARGO_FEATURE_CONSOLE").is_ok();
+    if target.contains("windows") && !console {
+        // mingw-gnu cross-builds ignore `#![windows_subsystem]`; link as GUI.
+        println!("cargo:rustc-link-arg=-mwindows");
+    }
     #[cfg(target_os = "windows")]
     embed_manifest();
     println!("cargo:rustc-env=FD_VERSION={}", env!("CARGO_PKG_VERSION"));

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
+[features]
+default = []
+## Windows: keep CONSOLE subsystem for debugging (`cargo build --features console`).
+console = []
+
 [dependencies]
 anyhow.workspace = true
 log.workspace = true
@@ -23,12 +28,18 @@ fd-relay-proto = { path = "../fd-relay-proto" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 zeroize.workspace = true
 libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+png = "0.17"
+data-encoding.workspace = true
+arboard.workspace = true
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 eframe = { workspace = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 eframe = { workspace = true, default-features = false, features = ["default_fonts", "glow"] }
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
 
 [build-dependencies]
 embed-resource = "2.5"
