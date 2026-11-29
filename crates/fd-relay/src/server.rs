@@ -110,7 +110,9 @@ async fn handle_ws(
     };
     if !pairing.check(&session_id, role, &token) {
         let err = encode_ctrl(&ServerMsg::Error { message: "invalid session or token".into() })?;
-        write.lock().await.send(Message::Binary(err.into())).await?;
+        let mut w = write.lock().await;
+        w.send(Message::Binary(err.into())).await?;
+        w.flush().await?;
         bail!("auth failed ws {session_id} from {peer}");
     }
     let slot = WsSlot { write, read };
@@ -179,7 +181,9 @@ async fn send_ws(
     msg: &ServerMsg,
 ) -> Result<()> {
     let payload = encode_ctrl(msg)?;
-    write.lock().await.send(Message::Binary(payload.into())).await?;
+    let mut w = write.lock().await;
+    w.send(Message::Binary(payload.into())).await?;
+    w.flush().await?;
     Ok(())
 }
 
@@ -226,18 +230,22 @@ async fn splice_ws(a: WsSlot, b: WsSlot) {
             let msg = { ar.lock().await.next().await };
             match msg {
                 Some(Ok(Message::Binary(d))) => {
-                    if bw.lock().await.send(Message::Binary(d)).await.is_err() {
+                    let mut w = bw.lock().await;
+                    if w.send(Message::Binary(d)).await.is_err() || w.flush().await.is_err() {
                         break;
                     }
                 }
                 Some(Ok(Message::Text(d))) => {
-                    if bw.lock().await.send(Message::Binary(d.as_bytes().to_vec().into())).await.is_err() {
+                    let mut w = bw.lock().await;
+                    if w.send(Message::Binary(d.as_bytes().to_vec().into())).await.is_err() || w.flush().await.is_err() {
                         break;
                     }
                 }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(Message::Ping(p))) => {
-                    let _ = bw.lock().await.send(Message::Pong(p)).await;
+                    let mut w = bw.lock().await;
+                    let _ = w.send(Message::Pong(p)).await;
+                    let _ = w.flush().await;
                 }
                 _ => {}
             }
@@ -248,18 +256,22 @@ async fn splice_ws(a: WsSlot, b: WsSlot) {
             let msg = { br.lock().await.next().await };
             match msg {
                 Some(Ok(Message::Binary(d))) => {
-                    if aw.lock().await.send(Message::Binary(d)).await.is_err() {
+                    let mut w = aw.lock().await;
+                    if w.send(Message::Binary(d)).await.is_err() || w.flush().await.is_err() {
                         break;
                     }
                 }
                 Some(Ok(Message::Text(d))) => {
-                    if aw.lock().await.send(Message::Binary(d.as_bytes().to_vec().into())).await.is_err() {
+                    let mut w = aw.lock().await;
+                    if w.send(Message::Binary(d.as_bytes().to_vec().into())).await.is_err() || w.flush().await.is_err() {
                         break;
                     }
                 }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(Message::Ping(p))) => {
-                    let _ = aw.lock().await.send(Message::Pong(p)).await;
+                    let mut w = aw.lock().await;
+                    let _ = w.send(Message::Pong(p)).await;
+                    let _ = w.flush().await;
                 }
                 _ => {}
             }

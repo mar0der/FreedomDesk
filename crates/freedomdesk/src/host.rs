@@ -68,6 +68,9 @@ pub struct HostArgs {
     relay_session: Option<String>,
     #[arg(long)]
     relay_token: Option<String>,
+    /// Read the relay token from a file (0600 recommended; avoids process-list leaks).
+    #[arg(long, value_name = "PATH")]
+    relay_token_file: Option<std::path::PathBuf>,
 }
 
 struct Shared {
@@ -151,11 +154,14 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
             .relay_session
             .as_deref()
             .context("--relay requires --relay-session")?;
-        let token = args.relay_token.as_deref().context("--relay requires --relay-token")?;
+        let token = crate::relay::resolve_relay_token(
+            args.relay_token.as_deref(),
+            args.relay_token_file.as_deref(),
+        )?;
         let relay = crate::relay::RelayConnect {
             url: relay_url.clone(),
             session_id: session.to_string(),
-            token: token.to_string(),
+            token,
         };
         println!("Registering with relay {relay_url} (session {session}) …");
         loop {

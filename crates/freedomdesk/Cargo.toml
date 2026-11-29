@@ -10,6 +10,7 @@ build = "build.rs"
 default = []
 ## Windows: keep CONSOLE subsystem for debugging (`cargo build --features console`).
 console = []
+vendored-openssl = ["fd-relay/vendored-openssl"]
 
 [dependencies]
 anyhow.workspace = true

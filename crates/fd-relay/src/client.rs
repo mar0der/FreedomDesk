@@ -74,8 +74,13 @@ fn ws_join_loop<S: Read + Write + Send + 'static>(
     };
     let ctrl = encode_ctrl(&join)?;
     ws.write(Message::Binary(ctrl.into()))?;
+    ws.flush()?;
     loop {
-        let msg = ws.read().context("relay ws read")?;
+        let msg = match ws.read() {
+            Ok(m) => m,
+            Err(e) if is_ws_timeout(&e) => continue,
+            Err(e) => return Err(e).context("relay ws read"),
+        };
         let data: Vec<u8> = match msg {
             Message::Binary(d) => d.to_vec(),
             Message::Text(t) => t.as_bytes().to_vec(),
@@ -124,7 +129,205 @@ fn wss_dial_http11(url: &Url, role: Role, session_id: &str, token: &str) -> Resu
         .context("ws request")?;
     let (ws, _resp) = tungstenite::client(request, tls)
         .map_err(|e| anyhow::anyhow!("relay ws {url}: {e}"))?;
-    ws_join_loop(ws, role, session_id, token)
+    ws_join_loop_ssl(ws, role, session_id, token)
+}
+
+fn ws_join_loop_ssl(
+    mut ws: WebSocket<openssl::ssl::SslStream<TcpStream>>,
+    role: Role,
+    session_id: &str,
+    token: &str,
+) -> Result<TcpStream> {
+    let join = ClientMsg::Join {
+        role,
+        session_id: session_id.to_string(),
+        token: Zeroizing::new(token.to_string()),
+    };
+    let ctrl = encode_ctrl(&join)?;
+    ws.write(Message::Binary(ctrl.into()))?;
+    ws.flush()?;
+    loop {
+        let msg = match ws.read() {
+            Ok(m) => m,
+            Err(e) if is_ws_timeout(&e) => continue,
+            Err(e) => return Err(e).context("relay ws read"),
+        };
+        let data: Vec<u8> = match msg {
+            Message::Binary(d) => d.to_vec(),
+            Message::Text(t) => t.as_bytes().to_vec(),
+            Message::Ping(_) | Message::Pong(_) => continue,
+            Message::Close(_) => bail!("relay closed before ready"),
+            Message::Frame(_) => continue,
+        };
+        if data.len() < CTRL_PREFIX.len() {
+            continue;
+        }
+        let reply: ServerMsg = fd_relay_proto::decode_ctrl_server(&data)
+            .map_err(|e| anyhow::anyhow!("relay ctrl: {e}"))?;
+        match reply {
+            ServerMsg::WaitPeer => continue,
+            ServerMsg::Ready => return bridge_local_wss(ws),
+            ServerMsg::Error { message } => bail!("relay: {message}"),
+        }
+    }
+}
+
+fn bridge_local_wss(ws: WebSocket<openssl::ssl::SslStream<TcpStream>>) -> Result<TcpStream> {
+    let listener = TcpListener::bind("127.0.0.1:0").context("loopback listener")?;
+    let addr = listener.local_addr()?;
+    let client = TcpStream::connect(addr)?;
+    let server = listener.accept()?.0;
+    client.set_nodelay(true)?;
+    server.set_nodelay(true)?;
+    thread::spawn(move || copy_bidirectional_wss(server, ws));
+    Ok(client)
+}
+
+fn io_would_block(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+    )
+}
+
+/// Single-thread poll splice: tungstenite + OpenSSL cannot share a mutex with a blocking read.
+fn copy_bidirectional_wss(
+    mut tcp: TcpStream,
+    mut ws: WebSocket<openssl::ssl::SslStream<TcpStream>>,
+) {
+    use polling::{Event, Events, Poller};
+    if let Err(e) = ws.get_mut().get_mut().set_nonblocking(true) {
+        log::warn!("relay wss nonblocking: {e}");
+        return;
+    }
+    let _ = tcp.set_nonblocking(true);
+    let poller = match Poller::new() {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("relay wss poller: {e}");
+            return;
+        }
+    };
+    const TCP_KEY: usize = 1;
+    const WS_KEY: usize = 2;
+    if let Err(e) = unsafe { poller.add(&tcp, Event::readable(TCP_KEY)) } {
+        log::warn!("relay wss poll add tcp: {e}");
+        return;
+    }
+    if let Err(e) = unsafe { poller.add(ws.get_ref().get_ref(), Event::readable(WS_KEY)) } {
+        log::warn!("relay wss poll add tls: {e}");
+        return;
+    }
+    let mut events = Events::new();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut pending_off = 0usize;
+    log::info!("relay wss splice started");
+
+    loop {
+        let mut tcp_ev = Event::readable(TCP_KEY);
+        if pending_off < pending.len() {
+            tcp_ev.writable = true;
+        }
+        let _ = poller.modify(&tcp, tcp_ev);
+        let _ = poller.modify(ws.get_ref().get_ref(), Event::readable(WS_KEY));
+        events.clear();
+        if let Err(e) = poller.wait(&mut events, Some(Duration::from_secs(1))) {
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            log::warn!("relay wss poll: {e}");
+            break;
+        }
+
+        if pending_off < pending.len() {
+            match tcp.write(&pending[pending_off..]) {
+                Ok(0) => break,
+                Ok(k) => pending_off += k,
+                Err(e) if io_would_block(&e) => {}
+                Err(e) => {
+                    log::debug!("relay wss loopback write: {e}");
+                    break;
+                }
+            }
+            if pending_off >= pending.len() {
+                pending.clear();
+                pending_off = 0;
+            }
+        }
+
+        loop {
+            match ws.read() {
+                Ok(Message::Binary(d)) => pending.extend_from_slice(&d),
+                Ok(Message::Text(d)) => pending.extend_from_slice(d.as_bytes()),
+                Ok(Message::Ping(p)) => {
+                    let _ = ws.write(Message::Pong(p));
+                    let _ = ws.flush();
+                }
+                Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
+                Ok(Message::Close(_)) => return,
+                Err(e) if is_ws_timeout(&e) => break,
+                Err(e) => {
+                    log::debug!("relay wss read: {e}");
+                    return;
+                }
+            }
+            if pending.len() > 4 * 1024 * 1024 {
+                log::warn!("relay wss pending too large");
+                return;
+            }
+        }
+
+        if pending_off < pending.len() {
+            match tcp.write(&pending[pending_off..]) {
+                Ok(0) => break,
+                Ok(k) => pending_off += k,
+                Err(e) if io_would_block(&e) => {}
+                Err(e) => {
+                    log::debug!("relay wss loopback write: {e}");
+                    break;
+                }
+            }
+            if pending_off >= pending.len() {
+                pending.clear();
+                pending_off = 0;
+            }
+        }
+
+        let mut buf = [0u8; 32 * 1024];
+        match tcp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if ws.write(Message::Binary(buf[..n].to_vec().into())).is_err() {
+                    break;
+                }
+                if ws.flush().is_err() {
+                    break;
+                }
+            }
+            Err(e) if io_would_block(&e) => {}
+            Err(e) => {
+                log::debug!("relay wss loopback read: {e}");
+                break;
+            }
+        }
+    }
+    let _ = poller.delete(&tcp);
+    let _ = poller.delete(ws.get_ref().get_ref());
+    let _ = tcp.shutdown(std::net::Shutdown::Both);
+}
+
+fn is_ws_timeout(err: &tungstenite::Error) -> bool {
+    match err {
+        tungstenite::Error::Io(io) => matches!(
+            io.kind(),
+            std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::Interrupted
+        ),
+        _ => false,
+    }
 }
 
 /// Length-prefixed control frame on raw TCP after connection.
@@ -199,6 +402,11 @@ fn copy_bidirectional_ws<S: Read + Write + Send + 'static>(mut tcp: TcpStream, w
                     Ok(Message::Text(t)) => t.as_bytes().to_vec(),
                     Ok(Message::Ping(p)) => {
                         let _ = guard.write(Message::Pong(p));
+                        let _ = guard.flush();
+                        continue;
+                    }
+                    Err(e) if is_ws_timeout(&e) => {
+                        drop(guard);
                         continue;
                     }
                     Ok(Message::Close(_)) | Err(_) => break,
@@ -217,6 +425,12 @@ fn copy_bidirectional_ws<S: Read + Write + Send + 'static>(mut tcp: TcpStream, w
             Ok(n) => {
                 let mut guard = ws.lock().unwrap();
                 if guard.write(Message::Binary(buf[..n].to_vec().into())).is_err() {
+                    break;
+                }
+                if guard.flush().is_err() {
+                    break;
+                }
+                if guard.flush().is_err() {
                     break;
                 }
             }

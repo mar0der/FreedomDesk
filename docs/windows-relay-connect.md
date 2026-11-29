@@ -4,11 +4,19 @@ Corporate networks often allow **outbound HTTPS/443 only**. FreedomDesk relay pa
 
 ## Portable viewer
 
-```text
-target\x86_64-pc-windows-gnu\release\freedomdesk.exe
+Download the unsigned GUI build from `https://www.petarpetkov.com/freedomdesk/` (or build `target/x86_64-pc-windows-gnu/release/freedomdesk.exe`). No installer. Double-click or run from a folder you control. Verify the SHA-256 on that page with:
+
+```powershell
+Get-FileHash .\freedomdesk.exe -Algorithm SHA256
 ```
 
-No installer. Double-click or run from a folder you control.
+Windows SmartScreen may warn; the build is unsigned until SignPath Foundation signing is enabled.
+
+Cross-compile (mingw-w64) with vendored OpenSSL:
+
+```bash
+cargo build --release --target x86_64-pc-windows-gnu -p freedomdesk --features vendored-openssl
+```
 
 ## Relay + host (home Linux)
 
@@ -18,20 +26,29 @@ On a machine running the relay (or behind nginx WSS):
 fd-relay --listen 127.0.0.1:47880 --pair myhome:HOSTTOKEN:VIEWTOKEN
 ```
 
-Host registers outbound:
+Host registers outbound (prefer a 0600 token file so the secret is not on the process command line):
 
 ```bash
 freedomdesk host --relay wss://desk-relay.example.com/v1/relay \
-  --relay-session myhome --relay-token HOSTTOKEN
+  --relay-session myhome --relay-token-file /etc/freedomdesk/host.token
 ```
+
+`--relay-token` is still accepted.
 
 ## Viewer (Windows)
 
+The address **must include the `wss://` scheme** after `@`, otherwise it is treated as a raw TCP relay:
+
 ```powershell
-freedomdesk.exe view relay://myhome@desk-relay.example.com/v1/relay --relay-token VIEWTOKEN
+freedomdesk.exe --config-dir $env:APPDATA\FreedomDesk\doka-viewer view `
+  "relay://myhome@wss://desk-relay.example.com/v1/relay" `
+  --relay-token-file $env:APPDATA\FreedomDesk\doka-viewer\relay.token `
+  --expect-fingerprint XXXX-...
 ```
 
-Or save in the machine list (GUI) with address `relay://myhome@wss-host` and pass token when connecting.
+Copy the viewer identity (`identity.key`) and token file privately; never publish pairing tokens. A pre-authorized viewer fingerprint skips the host consent prompt.
+
+Or save in the machine list (GUI) with address `relay://SESSION@wss://host/path` and pass `--relay-token-file` when connecting.
 
 ## Direct (LAN / Tailscale) still works
 
@@ -44,8 +61,8 @@ The GUI shows **Via relay** vs **Direct** while connecting.
 ## CLI / MCP
 
 - `freedomdesk relay` — run relay (alias for `fd-relay`)
-- Host/viewer relay flags: `--relay`, `--relay-session`, `--relay-token`
-- `freedomdesk agent` / `freedomdesk mcp` — agent control; saved `relay://SESSION@host` addresses work like the GUI (set `--relay-token` or store token in the address line per your setup). See [docs/agent-interface.md](agent-interface.md).
+- Host/viewer relay flags: `--relay`, `--relay-session`, `--relay-token`, `--relay-token-file`
+- `freedomdesk agent` / `freedomdesk mcp` — agent control; saved `relay://SESSION@wss://host/path` addresses work like the GUI. See [docs/agent-interface.md](agent-interface.md).
 - Windows `freedomdesk.exe` is built as **Windows GUI** subsystem (no console on double-click). Subcommands attach a console; use hidden `--console` on the GUI entry or `cargo build --features console` for a CONSOLE binary when debugging.
 
 ## Signing

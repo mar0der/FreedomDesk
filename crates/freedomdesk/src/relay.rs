@@ -47,3 +47,23 @@ pub fn dial(role: Role, relay: &RelayConnect) -> Result<TcpStream> {
         )
     })
 }
+/// Load a relay token from --relay-token-file or --relay-token.
+pub fn resolve_relay_token(cli: Option<&str>, file: Option<&std::path::Path>) -> Result<String> {
+    if let Some(path) = file {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("read relay token file {}", path.display()))?;
+        let token = raw.trim().to_string();
+        if token.len() < 8 {
+            bail!("relay token file is missing or too short");
+        }
+        return Ok(token);
+    }
+    if let Some(token) = cli {
+        let token = token.trim();
+        if token.len() < 8 {
+            bail!("relay token missing or too short (use --relay-token or --relay-token-file)");
+        }
+        return Ok(token.to_string());
+    }
+    bail!("relay token missing (use --relay-token or --relay-token-file)")
+}

@@ -48,6 +48,9 @@ pub struct ViewArgs {
     relay_session: Option<String>,
     #[arg(long)]
     relay_token: Option<String>,
+    /// Read the relay token from a file (0600 recommended; avoids process-list leaks).
+    #[arg(long, value_name = "PATH")]
+    relay_token_file: Option<std::path::PathBuf>,
 }
 
 pub struct Connected {
@@ -173,13 +176,18 @@ pub fn format_connect_error(err: &anyhow::Error) -> String {
 }
 
 fn relay_opts_from_args(args: &ViewArgs, host_field: &str) -> Option<crate::relay::RelayConnect> {
+    let token = crate::relay::resolve_relay_token(
+        args.relay_token.as_deref(),
+        args.relay_token_file.as_deref(),
+    )
+    .ok();
     if let Some(url) = args.relay.clone() {
         let session = args.relay_session.clone()?;
-        let token = args.relay_token.clone()?;
+        let token = token?;
         return Some(crate::relay::RelayConnect { url, session_id: session, token });
     }
     if let Some((_url, mut rc)) = crate::relay::parse_relay_address(host_field) {
-        if let Some(tok) = args.relay_token.clone() {
+        if let Some(tok) = token {
             rc.token = tok;
         }
         Some(rc)
