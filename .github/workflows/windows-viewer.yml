@@ -1,0 +1,22 @@
+# Unsigned Windows viewer artifact for SignPath (manual only — do not enable as required check).
+name: windows-viewer
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-gnu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: mingw
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - name: build
+        run: cargo build --release --target x86_64-pc-windows-gnu -p freedomdesk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freedomdesk-windows-gnu
+          path: target/x86_64-pc-windows-gnu/release/freedomdesk.exe

@@ -1,8 +1,16 @@
 # STATUS — FreedomDesk PO (the21th)
 
-_Last updated: 2026-11-10 (PO `freedomdesk-po`, restarted; SPEC re-read, inbox empty)_
+_Last updated: 2026-11-29 — branch `windows-viewer-relay` (the20th Cursor session)_
 
-## Now
+## Now (windows-viewer-relay @ the20th)
+- **Windows viewer cross-build:** `freedomdesk.exe` via `x86_64-pc-windows-gnu` (viewer-only; host gated Linux). Manifest asInvoker + PerMonitorV2 DPI in `build.rs`.
+- **fd-relay:** `fd-relay` / `freedomdesk relay` — pairing tokens, TCP + WebSocket, opaque splice. E2E `scripts/relay-e2e.sh` passed on the20th (ports 47882, DISPLAY).
+- **CLI:** `--relay` / `--relay-session` / `--relay-token` on host + view; saved address `relay://SESSION@host`.
+- **Deploy prep:** `docs/deploy/desk-relay-the18th.md` (nginx + systemd, **not deployed**).
+- **SignPath:** `scripts/sign-windows.md`, `.github/workflows/windows-viewer.yml` (`workflow_dispatch` only, **not pushed**).
+- **Test matrix:** the20th ↔ the21th relay e2e approved; MacBook Air / Mac mini later. Windows host + Mac host remain **M7**.
+
+## Now (main line, prior)
 - **GUI launcher shipped** (Petar 2026-11-07 "no terminal"): `freedomdesk` with no args / **FreedomDesk.app** (macOS aarch64, CI artifact, ad-hoc signed) opens a machine list (add/edit/remove, quick connect), first-connect fingerprint check, session in the same window, Disconnect → back. Reviewed by a sub-agent; 9 findings fixed.
 - **H1 on the21th: done + verified** (GDM restarted by Guardian 11:05, no reboot). Xorg greeter, desktop 1920×1080@60 via the TV's own 1080p EDID pin + NVIDIA `LimitFrameRateWhenHeadless=false` (Guardian's extension; backup ~/Developer/_po/backup-virtualdisplay-20261107-110154). Verified 11:50: 30 changes/s with TV off; service follows console (desktop → greeter → desktop); greeter + lock screen captured and take remote input. Login/unlock with a password from the viewer: Petar to try (no password here). Petar's Mac session 11:32: 1155 input events, 0 failed.
 - **H1 on the20th: applied 11:53, GDM restart pending (Guardian)**: WaylandEnable=false, `--headless-unthrottle` (limiter off only, no EDID/mode change: TV keeps its picture), service live on 100.115.64.43:47801, host FP `JSKM-BJCM-CFU6-SOGX-HS7J-PH6U`, authorised: Mac + the21th. Backup /var/backups/freedomdesk-h1/20261107-115305; scripts in the20th:~/freedomdesk-h1.
@@ -29,7 +37,8 @@ No merge to main, tag or release without Petar's OK. Decisions: outbox/DECISIONS
 | H4 | Agent MCP + CLI | 🔶 branch `agent-interface` (pushed) |
 | M4 | Join code + autostart (service now covers autostart) | ⏳ |
 | I1 / A1–A2 | iPhone viewer, controlling agents (plan only) | 📝 SPEC §17 |
-| M5–M10 | Clipboard/files, relay, Mac/Win hosts, HW encode, packaging/crash reporter | ⏳ |
+| **M6** | Relay (fd-relay, WSS path) | 🔶 branch `windows-viewer-relay` |
+| M5, M7–M10 | Clipboard/files, Mac/Win hosts, HW encode, packaging/crash reporter | ⏳ |
 
 ## Decisions (taken)
 - One binary; TCP + Noise_XX; postcard; protocol v2.

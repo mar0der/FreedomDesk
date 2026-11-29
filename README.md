@@ -18,7 +18,7 @@ TeamViewer and friends are commercial, expensive, and often hostile to personal/
 
 ## Status
 
-Early planning / P0 MVP. See [SPEC.md](SPEC.md) for the full feature set, architecture, threat model and milestones. See [STATUS.md](STATUS.md) for current work.
+P0 Linux host/viewer works; **Windows portable viewer** and **self-hosted relay** (`fd-relay`) are on branch `windows-viewer-relay`. See [STATUS.md](STATUS.md). User guide: [docs/windows-relay-connect.md](docs/windows-relay-connect.md).
 
 **First real use case:** remote support for family in Bulgaria over Tailscale.
 
