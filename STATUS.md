@@ -2,8 +2,10 @@
 
 _Last updated: 2026-11-29 — branch `windows-viewer-relay` (the20th Cursor session)_
 
-## Now (windows-viewer-relay @ the20th)
-- **Windows viewer cross-build:** `freedomdesk.exe` via `x86_64-pc-windows-gnu` (viewer-only; host gated Linux). Manifest asInvoker + PerMonitorV2 DPI in `build.rs`.
+## Now (windows-viewer-relay @ the20th, Phase A)
+- **Windows viewer cross-build:** `freedomdesk.exe` via `x86_64-pc-windows-gnu` (viewer-only; host gated Linux). **PE subsystem Windows GUI** (double-click: no console; `build.rs` `-mwindows`, `--features console` for CONSOLE). Manifest asInvoker + PerMonitorV2 DPI.
+- **GUI polish:** saved `relay://…` machines, friendly connect errors, **auto-reconnect with backoff** after unintended session drops (not after Disconnect).
+- **Agent + MCP:** `freedomdesk agent` / `freedomdesk mcp` merged from `agent-interface` (clipboard caps + relay addresses). See `docs/agent-interface.md`.
 - **fd-relay:** `fd-relay` / `freedomdesk relay` — pairing tokens, TCP + WebSocket, opaque splice. E2E `scripts/relay-e2e.sh` passed on the20th (ports 47882, DISPLAY).
 - **CLI:** `--relay` / `--relay-session` / `--relay-token` on host + view; saved address `relay://SESSION@host`.
 - **Deploy prep:** `docs/deploy/desk-relay-the18th.md` (nginx + systemd, **not deployed**).

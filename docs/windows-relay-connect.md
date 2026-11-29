@@ -45,7 +45,8 @@ The GUI shows **Via relay** vs **Direct** while connecting.
 
 - `freedomdesk relay` — run relay (alias for `fd-relay`)
 - Host/viewer relay flags: `--relay`, `--relay-session`, `--relay-token`
-- Full agent MCP surface: branch `agent-interface` (not merged here); relay flags will follow when that branch merges.
+- `freedomdesk agent` / `freedomdesk mcp` — agent control; saved `relay://SESSION@host` addresses work like the GUI (set `--relay-token` or store token in the address line per your setup). See [docs/agent-interface.md](agent-interface.md).
+- Windows `freedomdesk.exe` is built as **Windows GUI** subsystem (no console on double-click). Subcommands attach a console; use hidden `--console` on the GUI entry or `cargo build --features console` for a CONSOLE binary when debugging.
 
 ## Signing
 

@@ -266,7 +266,7 @@ Policy: never expose host agent ports on `0.0.0.0` public internet by default; b
 | **M3** | Crypto + consent + IDs | Pinning, attended Accept, stable device ID |
 | **M4** | Unattended + join code | Service mode; mum-ready quick support |
 | **M5** | Files + clipboard + multi-monitor | P1 support basics |
-| **M6** | Relay + STUN | `fd-relay` (pairing, WSS); direct Tailscale/LAN kept; STUN TBD |
+| **M6** | Relay + STUN | `fd-relay` (pairing, WSS); direct Tailscale/LAN kept; Windows viewer GUI subsystem + agent/MCP on branch `windows-viewer-relay`; STUN TBD |
 | **M7** | macOS/Windows hosts | Permission UX polished |
 | **M8** | HW encode + audio + recording | Parsec/NoMachine class feel |
 | **M9** | Mobile viewer + 2FA + audit polish | TeamViewer-class support kit |

@@ -1,39 +1,57 @@
-# PROGRESS — windows-viewer-relay (the20th session) — COMPLETE
+# PROGRESS — windows-viewer-relay Phase A (the20th)
 
-_Finished 2026-11-29 ~20:45 UTC+4. Branch `windows-viewer-relay` @ local commits. **Not pushed to GitHub.**_
+_Last updated: 2026-11-29 ~21:00 UTC+4. Branch `windows-viewer-relay`. **Local commits only — not pushed.**_
 
-## Done
-| Item | Result |
-|------|--------|
-| Acknowledge brief | This file + implementation |
-| Windows cross-compile | `cargo build --release --target x86_64-pc-windows-gnu -p freedomdesk` → `target/x86_64-pc-windows-gnu/release/freedomdesk.exe` (~6.5 MiB) |
-| Host gating | Windows build viewer-only (`host` Linux-only message) |
-| Manifest / DPI | `crates/freedomdesk/build.rs` (asInvoker, PerMonitorV2) |
-| fd-relay | Crates `fd-relay-proto`, `fd-relay`; bin `fd-relay`; `freedomdesk relay` |
-| Integration | Host/viewer outbound dial; address `relay://SESSION@host` |
-| Tests | `cargo test` workspace OK; `fd-relay` tcp_splice_smoke |
-| E2E | `scripts/relay-e2e.sh` — **OK** (relay :47882, 3 frames) |
-| Polish | GUI “Via relay” / “Direct”; error paths for relay auth |
-| Docs | STATUS, SPEC M6 note, README, `docs/windows-relay-connect.md`, `docs/deploy/desk-relay-the18th.md` |
-| SignPath prep | `scripts/sign-windows.md`, `.github/workflows/windows-viewer.yml` (dispatch only) |
+## Phase A milestones (Petar 29 Nov)
 
-## Commands (reference)
+| # | Item | Status | Notes |
+|---|------|--------|-------|
+| 1 | Windows exe GUI subsystem | **Done** | `Subsystem 0x2 (Windows GUI)` — verify: `file` + `objdump -p … \| rg Subsystem` |
+| 2 | Auto-reconnect + backoff | **Done** | GUI only; user Disconnect/Back does not reconnect |
+| 3 | CLI + MCP relay/agent | **Done** | Cherry-picked `agent-interface` + relay in `ConnectOpts` / host relay loop kept |
+| 4 | Connect polish | **Done** | `format_connect_error`, relay hints in editor, PerMonitorV2 manifest (unchanged) |
+| 5 | Docs | **Done** | STATUS, README, `docs/windows-relay-connect.md`, this file |
+
+## Verify (rerun before handoff)
+
 ```bash
+cd /home/petar/Developer/FreedomDesk-win
 cargo test
 cargo build --release --target x86_64-pc-windows-gnu -p freedomdesk
+file target/x86_64-pc-windows-gnu/release/freedomdesk.exe
+objdump -p target/x86_64-pc-windows-gnu/release/freedomdesk.exe | rg Subsystem
 ./scripts/relay-e2e.sh
 ```
 
-## Relay crate state
-- Control plane: postcard + `FDRL/1` prefix; pairing file `session host_token viewer_token`
-- Data plane: opaque byte splice (TCP or WSS binary frames)
-- E2E crypto: unchanged Noise_XX on loopback bridge after relay pairs
+**Exe path:** `target/x86_64-pc-windows-gnu/release/freedomdesk.exe` (~6.5+ MiB)
+
+**GUI subsystem check (2026-11-29):**
+
+```
+file: PE32+ executable (GUI) x86-64
+objdump: Subsystem  00000002  (Windows GUI)
+```
+
+CLI build with console: `cargo build --features console --target x86_64-pc-windows-gnu -p freedomdesk`
+
+## Tests
+
+- `cargo test` — workspace OK (incl. agent/mcp, fd-proto caps, fd-relay)
+- `scripts/relay-e2e.sh` — OK on the20th (:47882)
+
+## MCP / agent
+
+- `freedomdesk mcp` — stdio MCP (see `docs/agent-interface.md`)
+- `freedomdesk agent machines|screenshot|…` — JSON CLI
+- Relay: host field `relay://SESSION@url` (+ token via env/CLI as today)
 
 ## Blockers
-- None for this brief. **Mac host (M7)**, **STUN**, **SignPath signing**, **the18th deploy** — explicitly deferred.
 
-## Next (Guardian / the21th)
-1. Optional: push branch to remote `the21th` only.
-2. Deploy fd-relay to the18th per `docs/deploy/desk-relay-the18th.md` after cross-machine test.
-3. Petar: test `freedomdesk.exe` on Doka Windows laptop (corporate network + relay).
-4. Enable SignPath + workflow dispatch after ~1 Dec credits reset.
+- None for Phase A.
+- Deferred: SignPath signing, the18th deploy (Guardian), Mac host M7, H2 session follow.
+
+## Next
+
+1. Petar: test `freedomdesk.exe` on Doka Windows laptop.
+2. Guardian: the18th deploy after cross-machine relay test.
+3. Optional: push `windows-viewer-relay` to `the21th` only (not GitHub until approved).
