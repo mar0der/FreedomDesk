@@ -37,7 +37,10 @@ echo "=== host (relay outbound) ==="
 sleep 0.5
 
 echo "=== viewer via relay (headless) ==="
-"$BIN/freedomdesk" --config-dir "$CFG_VIEW" view relay://"$SESSION"@127.0.0.1:"$RELAY_PORT" \
-  --relay-token "$VTOK" --expect-fingerprint "$HOST_FP" --trust-new --headless --frames 3 --seconds 15
+# Viewer uses the saved per-machine token (GUI path), no --relay-token flag.
+ADDR="relay://${SESSION}@127.0.0.1:${RELAY_PORT}"
+printf '%s\n' "$VTOK" | "$BIN/freedomdesk" --config-dir "$CFG_VIEW" relay-token "$ADDR" --stdin
+"$BIN/freedomdesk" --config-dir "$CFG_VIEW" view "$ADDR" \
+  --expect-fingerprint "$HOST_FP" --trust-new --headless --frames 3 --seconds 15
 
 echo "OK: relay e2e passed"

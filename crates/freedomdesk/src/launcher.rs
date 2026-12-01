@@ -105,6 +105,28 @@ pub fn save_machines(dir: &Path, machines: &[Machine]) -> Result<()> {
     Ok(())
 }
 
+/// Apply a machine edit to the saved relay tokens: move the token when the
+/// address changed, store a newly typed one, or forget it on request.
+fn update_saved_token(dir: &Path, old_address: Option<&str>, new_address: &str, typed: &str, clear: bool) -> Result<()> {
+    if let Some(old) = old_address {
+        if clear {
+            crate::relay::set_saved_token(dir, old, None)?;
+        } else {
+            crate::relay::rename_saved_token(dir, old, new_address)?;
+        }
+    }
+    if !new_address.starts_with("relay://") {
+        return crate::relay::set_saved_token(dir, new_address, None);
+    }
+    if clear && typed.is_empty() {
+        return crate::relay::set_saved_token(dir, new_address, None);
+    }
+    if !typed.is_empty() {
+        crate::relay::set_saved_token(dir, new_address, Some(typed))?;
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------ connect worker
 
 enum WorkerMsg {
@@ -192,6 +214,12 @@ struct Editor {
     name: String,
     address: String,
     fingerprint: String,
+    /// New relay token typed in (masked). Empty = keep the saved one.
+    relay_token: String,
+    /// A token is already saved for the address being edited.
+    has_token: bool,
+    /// User asked to forget the saved token.
+    clear_token: bool,
     error: Option<String>,
 }
 
@@ -430,7 +458,16 @@ impl FdApp {
                 ui.strong("Machines");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add_enabled(self.editor.is_none() && self.confirm_remove.is_none(), egui::Button::new("➕ Add machine")).clicked() {
-                        self.editor = Some(Editor { index: None, name: String::new(), address: String::new(), fingerprint: String::new(), error: None });
+                        self.editor = Some(Editor {
+                            index: None,
+                            name: String::new(),
+                            address: String::new(),
+                            fingerprint: String::new(),
+                            relay_token: String::new(),
+                            has_token: false,
+                            clear_token: false,
+                            error: None,
+                        });
                     }
                 });
             });
@@ -464,6 +501,9 @@ impl FdApp {
                                     name: m.name.clone(),
                                     address: m.address.clone(),
                                     fingerprint: m.fingerprint.clone().unwrap_or_default(),
+                                    relay_token: String::new(),
+                                    has_token: crate::relay::saved_token(&self.dir, &m.address).is_some(),
+                                    clear_token: false,
                                     error: None,
                                 });
                             }
@@ -522,6 +562,17 @@ impl FdApp {
                 ui.label("Fingerprint");
                 ui.add(egui::TextEdit::singleline(&mut ed.fingerprint).hint_text("optional: XXXX-XXXX-…").font(egui::TextStyle::Monospace).desired_width(300.0));
                 ui.end_row();
+                if ed.address.trim().starts_with("relay://") {
+                    ui.label("Relay token");
+                    ui.vertical(|ui| {
+                        let hint = if ed.has_token && !ed.clear_token { "saved — leave empty to keep it" } else { "viewer token from the relay pairing" };
+                        ui.add(egui::TextEdit::singleline(&mut ed.relay_token).password(true).hint_text(hint).desired_width(300.0));
+                        if ed.has_token {
+                            ui.checkbox(&mut ed.clear_token, "Forget the saved token");
+                        }
+                    });
+                    ui.end_row();
+                }
             });
             ui.weak("Fingerprint: run `freedomdesk id` on that machine. Leave it empty to\ncheck it on the first connection; it is saved after that.");
             if let Some(e) = &ed.error {
@@ -531,6 +582,9 @@ impl FdApp {
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {
                     match Machine::new(&ed.name, &ed.address, &ed.fingerprint) {
+                        Ok(m) if m.address.starts_with("relay://") && crate::relay::parse_relay_address(&m.address).is_none() => {
+                            ed.error = Some("relay address must look like relay://SESSION@wss://host/path".into());
+                        }
                         Ok(m) => save = Some(m),
                         Err(e) => ed.error = Some(format!("{e:#}")),
                     }
@@ -542,6 +596,14 @@ impl FdApp {
         });
         if let Some(m) = save {
             let index = ed.index;
+            let old_address = index.and_then(|i| self.machines.get(i)).map(|o| o.address.clone());
+            let token = std::mem::take(&mut ed.relay_token);
+            let clear = ed.clear_token;
+            if let Err(e) = update_saved_token(&self.dir, old_address.as_deref(), &m.address, token.trim(), clear) {
+                ed.error = Some(format!("{e:#}"));
+                ed.relay_token = token;
+                return;
+            }
             match index {
                 Some(i) if i < self.machines.len() => self.machines[i] = m,
                 _ => self.machines.push(m),
@@ -571,7 +633,13 @@ impl FdApp {
             });
         });
         if yes {
-            self.machines.remove(i);
+            let gone = self.machines.remove(i);
+            // Forget its relay token unless another saved machine uses the same address.
+            if !self.machines.iter().any(|o| o.address == gone.address) {
+                if let Err(e) = crate::relay::set_saved_token(&self.dir, &gone.address, None) {
+                    self.error = Some(format!("could not forget relay token: {e:#}"));
+                }
+            }
             self.save();
         }
         if yes || no {
@@ -729,6 +797,39 @@ mod tests {
         assert_eq!(parse_fingerprint("l4o7lflsptvehw7urr6pvzwo").unwrap().unwrap(), "L4O7-LFLS-PTVE-HW7U-RR6P-VZWO");
         assert!(parse_fingerprint("L4O7-LFLS").is_err());
         assert!(parse_fingerprint("L4O7-LFLS-PTVE-HW7U-RR6P-VZW1").is_err()); // 1 is not base32
+    }
+
+    #[test]
+    fn editor_token_lifecycle() {
+        let d = std::env::temp_dir().join(format!("fd-launcher-tok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let a = "relay://home@wss://r.example/v1/relay";
+        let b = "relay://home@wss://r2.example/v1/relay";
+        // new machine with a typed token
+        update_saved_token(&d, None, a, "viewer-token-1", false).unwrap();
+        assert_eq!(crate::relay::saved_token(&d, a).as_deref(), Some("viewer-token-1"));
+        // edit name only, token field left empty: kept
+        update_saved_token(&d, Some(a), a, "", false).unwrap();
+        assert_eq!(crate::relay::saved_token(&d, a).as_deref(), Some("viewer-token-1"));
+        // address changed: token follows
+        update_saved_token(&d, Some(a), b, "", false).unwrap();
+        assert_eq!(crate::relay::saved_token(&d, a), None);
+        assert_eq!(crate::relay::saved_token(&d, b).as_deref(), Some("viewer-token-1"));
+        // replace token
+        update_saved_token(&d, Some(b), b, "viewer-token-2", false).unwrap();
+        assert_eq!(crate::relay::saved_token(&d, b).as_deref(), Some("viewer-token-2"));
+        // switched to a direct address: token dropped
+        update_saved_token(&d, Some(b), "100.1.2.3", "", false).unwrap();
+        assert_eq!(crate::relay::saved_token(&d, b), None);
+        // forget
+        update_saved_token(&d, None, a, "viewer-token-3", false).unwrap();
+        update_saved_token(&d, Some(a), a, "", true).unwrap();
+        assert_eq!(crate::relay::saved_token(&d, a), None);
+        // machines file never contains the token
+        save_machines(&d, &[Machine::new("Home", a, "").unwrap()]).unwrap();
+        update_saved_token(&d, None, a, "viewer-token-4", false).unwrap();
+        assert!(!std::fs::read_to_string(d.join("machines")).unwrap().contains("viewer-token-4"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

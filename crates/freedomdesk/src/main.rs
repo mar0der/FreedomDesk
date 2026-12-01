@@ -72,6 +72,22 @@ enum Cmd {
         #[arg(long, value_name = "PATH")]
         pairing_file: Option<PathBuf>,
     },
+    /// Save or forget the viewer relay token for a saved `relay://SESSION@URL`
+    /// machine, so `view`, `agent`, `mcp` and the GUI connect without flags.
+    /// The token is read from a file or stdin, never from the command line.
+    RelayToken {
+        /// The machine address exactly as saved, e.g. relay://home@wss://relay.example/v1/relay
+        address: String,
+        /// Read the token from this file.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["stdin", "forget"])]
+        token_file: Option<PathBuf>,
+        /// Read the token from the first line of stdin.
+        #[arg(long, conflicts_with = "forget")]
+        stdin: bool,
+        /// Forget the saved token.
+        #[arg(long)]
+        forget: bool,
+    },
     /// (internal) Show the host-side consent dialog. Exit code 0 = allowed.
     #[command(hide = true)]
     Consent(consent::ConsentArgs),
@@ -114,10 +130,34 @@ fn main() -> Result<()> {
         Cmd::Agent(a) => std::process::exit(agent::run(&dir, a)),
         Cmd::Mcp => mcp::run(&dir),
         Cmd::Relay { listen, pair, pairing_file } => run_relay(listen, pair, pairing_file),
+        Cmd::RelayToken { address, token_file, stdin, forget } => run_relay_token(&dir, &address, token_file, stdin, forget),
         Cmd::Consent(a) => consent::run(a),
         #[cfg(target_os = "linux")]
         Cmd::Service(a) => service::run(&dir, a),
     }
+}
+
+fn run_relay_token(dir: &std::path::Path, address: &str, file: Option<PathBuf>, stdin: bool, forget: bool) -> Result<()> {
+    if relay::parse_relay_address(address).is_none() {
+        anyhow::bail!("address must look like relay://SESSION@wss://host/path");
+    }
+    if forget {
+        relay::set_saved_token(dir, address, None)?;
+        println!("Forgot the relay token for {address}");
+        return Ok(());
+    }
+    let token = if let Some(path) = file {
+        relay::resolve_relay_token(None, Some(&path))?
+    } else if stdin {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).context("reading token from stdin")?;
+        line.trim().to_string()
+    } else {
+        anyhow::bail!("give --token-file PATH, --stdin, or --forget");
+    };
+    relay::set_saved_token(dir, address, Some(&token))?;
+    println!("Saved the relay token for {address} in {}", dir.join("relay-tokens").display());
+    Ok(())
 }
 
 fn run_relay(listen: std::net::SocketAddr, pair: Vec<String>, pairing_file: Option<PathBuf>) -> Result<()> {

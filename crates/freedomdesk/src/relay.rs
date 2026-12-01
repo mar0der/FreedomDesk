@@ -32,7 +32,7 @@ pub fn normalize_relay_url(url: &str) -> String {
 
 pub fn dial(role: Role, relay: &RelayConnect) -> Result<TcpStream> {
     if relay.token.len() < 8 {
-        bail!("relay token missing or too short (use --relay-token)");
+        bail!("relay token missing or too short (save it on the machine, or use --relay-token-file)");
     }
     let url = normalize_relay_url(&relay.url);
     dial_relay(&url, role, &relay.session_id, &relay.token).with_context(|| {
@@ -66,4 +66,134 @@ pub fn resolve_relay_token(cli: Option<&str>, file: Option<&std::path::Path>) ->
         return Ok(token.to_string());
     }
     bail!("relay token missing (use --relay-token or --relay-token-file)")
+}
+
+// ------------------------------------------------------------ saved tokens
+
+/// Saved relay tokens for `relay://` machines, so the GUI (and agent/MCP) can
+/// connect without `--relay-token`. Stored as `address<TAB>token` lines in
+/// `<config>/relay-tokens` (0600 on Unix; per-user %APPDATA% ACL on Windows).
+/// Kept out of `machines` so that file never holds a secret.
+fn tokens_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("relay-tokens")
+}
+
+fn load_tokens(dir: &std::path::Path) -> Result<Vec<(String, String)>> {
+    let text = match std::fs::read_to_string(tokens_path(dir)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).context("reading relay-tokens"),
+    };
+    Ok(text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(a, t)| (a.to_string(), t.trim().to_string()))
+        .filter(|(a, t)| !a.is_empty() && !t.is_empty())
+        .collect())
+}
+
+/// The saved token for this `relay://…` address, if any.
+pub fn saved_token(dir: &std::path::Path, address: &str) -> Option<String> {
+    load_tokens(dir).ok()?.into_iter().find(|(a, _)| a == address).map(|(_, t)| t)
+}
+
+/// Save (Some) or forget (None) the token for an address.
+pub fn set_saved_token(dir: &std::path::Path, address: &str, token: Option<&str>) -> Result<()> {
+    use std::io::Write;
+    if let Some(t) = token {
+        let t = t.trim();
+        if t.len() < 8 || t.len() > 512 || t.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            bail!("relay token must be 8–512 characters with no spaces");
+        }
+    }
+    let mut tokens = load_tokens(dir)?;
+    tokens.retain(|(a, _)| a != address);
+    if let Some(t) = token {
+        tokens.push((address.to_string(), t.trim().to_string()));
+    }
+    std::fs::create_dir_all(dir)?;
+    let path = tokens_path(dir);
+    if tokens.is_empty() {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => return Ok(()),
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    writeln!(f, "# FreedomDesk relay tokens: address<TAB>token — keep private")?;
+    for (a, t) in &tokens {
+        writeln!(f, "{a}\t{t}")?;
+    }
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Move a saved token when a machine's address is edited.
+pub fn rename_saved_token(dir: &std::path::Path, old: &str, new: &str) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    match saved_token(dir, old) {
+        Some(t) => {
+            set_saved_token(dir, old, None)?;
+            if new.starts_with("relay://") {
+                set_saved_token(dir, new, Some(&t))?;
+            }
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("fd-relaytok-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn save_load_rename_forget() {
+        let d = tmpdir("a");
+        let a = "relay://home@wss://r.example/v1/relay";
+        assert_eq!(saved_token(&d, a), None);
+        set_saved_token(&d, a, Some("abcdefgh123")).unwrap();
+        assert_eq!(saved_token(&d, a).as_deref(), Some("abcdefgh123"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(tokens_path(&d)).unwrap().permissions().mode();
+            assert_eq!(m & 0o777, 0o600);
+        }
+        let b = "relay://home2@wss://r.example/v1/relay";
+        rename_saved_token(&d, a, b).unwrap();
+        assert_eq!(saved_token(&d, a), None);
+        assert_eq!(saved_token(&d, b).as_deref(), Some("abcdefgh123"));
+        set_saved_token(&d, b, None).unwrap();
+        assert!(!tokens_path(&d).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rejects_bad_tokens() {
+        let d = tmpdir("b");
+        assert!(set_saved_token(&d, "relay://x@y", Some("short")).is_err());
+        assert!(set_saved_token(&d, "relay://x@y", Some("has space inside")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

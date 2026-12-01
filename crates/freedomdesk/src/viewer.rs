@@ -157,6 +157,9 @@ pub fn format_connect_error(err: &anyhow::Error) -> String {
     if chain.contains("host denied") {
         return format!("The host refused the session: {}", err);
     }
+    if chain.contains("no relay token saved") {
+        return "No relay token saved for this machine: Edit it and paste the viewer token.".into();
+    }
     if chain.contains("relay token") || chain.contains("unauthorized") || chain.contains("forbidden") {
         return "Relay authentication failed: check session id and viewer token.".into();
     }
@@ -225,8 +228,16 @@ pub fn connect(dir: &Path, args: &ConnectOpts, ui: &mut dyn ConnectUi) -> Result
     };
 
     let stream = if let Some(relay) = &args.relay {
+        // No --relay-token(-file): fall back to the token saved for this machine.
+        let mut relay = relay.clone();
+        if relay.token.is_empty() {
+            match crate::relay::saved_token(dir, args.host.trim()) {
+                Some(t) => relay.token = t,
+                None => bail!("no relay token saved for this machine — edit it and paste the viewer token (or pass --relay-token-file)"),
+            }
+        }
         ui.status(&format!("Dialing relay {} …", relay.url));
-        crate::relay::dial(fd_relay_proto::Role::Viewer, relay)?
+        crate::relay::dial(fd_relay_proto::Role::Viewer, &relay)?
     } else {
         let addr = (host.as_str(), port)
             .to_socket_addrs()

@@ -55,7 +55,7 @@ fn tcp_dial(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpS
     let host = url.host_str().context("relay host")?;
     let port = url.port().unwrap_or(47880);
     let addr = format!("{host}:{port}");
-    let mut stream = TcpStream::connect(&addr).with_context(|| format!("relay tcp {addr}"))?;
+    let stream = TcpStream::connect(&addr).with_context(|| format!("relay tcp {addr}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     join_stream(stream, role, session_id, token)
@@ -352,7 +352,7 @@ fn read_ctrl(stream: &mut impl Read) -> Result<ServerMsg> {
 }
 
 /// Bridge opaque bytes between `stream` and a loopback TcpStream (Noise uses the client end).
-fn bridge_local_tcp(mut relay: TcpStream) -> Result<TcpStream> {
+fn bridge_local_tcp(relay: TcpStream) -> Result<TcpStream> {
     let listener = TcpListener::bind("127.0.0.1:0").context("loopback listener")?;
     listener.set_nonblocking(false)?;
     let addr = listener.local_addr()?;
