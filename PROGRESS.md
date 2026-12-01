@@ -88,4 +88,11 @@ Commits: ffd7f8d, 0a437d7, f9b0d9f, 7d389bb, 71e29f5, 7cc27f9, 0557f3a (+ this d
 - Windows token file relies on the default per-user `%APPDATA%` ACL (same as `identity.key`); no explicit ACL is set.
 - Windows AltGr through egui-winit still needs a real-keyboard check (step 4 above).
 
+## Installed binaries on the20th (1 Dec 2026, 22:53)
+Built from commit **5acb1a8** (`cargo build --release`), copied with `install -m 0755` (real files, not symlinks into `target/`):
+- `~/.local/opt/fd-relay/bin/fd-relay` — per Petar's 1 Dec ruling. Binary only: no unit, nothing started.
+- `~/.local/opt/freedomdesk/bin/freedomdesk` — staged copy for `freedomdesk-relay-host.service`. **Not switched yet:** `~/.config/freedomdesk-relay/run-host.sh` still runs `target/release/freedomdesk` (pending OK to restart the service).
+- `scripts/relay-e2e.sh` passed with both installed binaries; afterwards nothing was left running or listening.
+- Nothing installed on the21th or the Mac; nothing changed on the18th or www.petarpetkov.com/freedomdesk.
+
 ## DONE_WINDOWS_VIEWER_RELAY
