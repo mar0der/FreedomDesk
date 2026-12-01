@@ -731,6 +731,25 @@ impl ViewXf {
     fn to_screen(self, p: egui::Pos2) -> egui::Pos2 {
         self.center + (p - self.rect.center()) / self.scale
     }
+    /// Normalised (0..=NORM_MAX) remote position under window point `p`, or
+    /// None when `p` is outside the window or in the letterbox. Window points
+    /// are logical (DPI-independent), so this holds at any pixels_per_point.
+    fn norm(self, p: egui::Pos2, screen: egui::Vec2) -> Option<(u16, u16)> {
+        if !self.rect.contains(p) {
+            return None;
+        }
+        let sp = self.to_screen(p);
+        if sp.x < 0.0 || sp.y < 0.0 || sp.x >= screen.x || sp.y >= screen.y {
+            return None;
+        }
+        let n = |v: f32, full: f32| ((v / (full - 1.0).max(1.0)).clamp(0.0, 1.0) * NORM_MAX as f32).round() as u16;
+        Some((n(sp.x, screen.x), n(sp.y, screen.y)))
+    }
+}
+
+/// Points per remote pixel that fit the whole remote screen in `rect`.
+fn fit_scale(rect: egui::Rect, screen: egui::Vec2) -> f32 {
+    (rect.width() / screen.x).min(rect.height() / screen.y).max(1e-4)
 }
 
 const EDGE_PAN_ZONE: f32 = 28.0;
@@ -843,7 +862,7 @@ impl ViewerApp {
     /// Recompute the transform for the window rect, clamping zoom and pan.
     fn layout(&mut self, rect: egui::Rect) {
         let s = self.screen_size();
-        let fit = (rect.width() / s.x).min(rect.height() / s.y).max(1e-4);
+        let fit = fit_scale(rect, s);
         self.zoom = self.zoom.clamp(1.0, self.max_zoom(fit));
         let scale = fit * self.zoom;
         let half = rect.size() / (2.0 * scale);
@@ -875,7 +894,7 @@ impl ViewerApp {
     fn zoom_100(&mut self, ppp: f32) {
         let s = self.screen_size();
         let r = self.xf.rect;
-        let fit = (r.width() / s.x).min(r.height() / s.y).max(1e-4);
+        let fit = fit_scale(r, s);
         let anchor = r.center();
         let target = (1.0 / ppp) / fit;
         self.zoom_at(target / self.zoom, anchor);
@@ -883,16 +902,10 @@ impl ViewerApp {
 
     /// Normalised remote position under a window point, if it is on the remote screen.
     fn norm(&self, p: egui::Pos2) -> Option<(u16, u16)> {
-        if !self.xf.rect.contains(p) || self.toolbar_rect.contains(p) {
+        if self.toolbar_rect.contains(p) {
             return None;
         }
-        let sp = self.xf.to_screen(p);
-        let s = self.screen_size();
-        if sp.x < 0.0 || sp.y < 0.0 || sp.x >= s.x || sp.y >= s.y {
-            return None;
-        }
-        let n = |v: f32, full: f32| ((v / (full - 1.0).max(1.0)).clamp(0.0, 1.0) * NORM_MAX as f32).round() as u16;
-        Some((n(sp.x, s.x), n(sp.y, s.y)))
+        self.xf.norm(p, self.screen_size())
     }
 
     /// Tell the host which part of the screen we show and at how many physical pixels.
@@ -1415,7 +1428,57 @@ impl Drop for ViewerApp {
 
 #[cfg(test)]
 mod tests {
-    use super::split_host;
+    use super::{fit_scale, split_host, ViewXf, NORM_MAX};
+    use eframe::egui::{pos2, vec2, Rect};
+
+    /// Host pixel (0..w-1) that a normalised coordinate lands on.
+    fn host_px(n: u16, full: f32) -> f32 {
+        (n as f32 / NORM_MAX as f32 * (full - 1.0)).round()
+    }
+
+    /// A 1920x1080 host in a 1280x720-physical window at 100/125/150/200% DPI:
+    /// the same physical spot must hit the same host pixel at every scale.
+    #[test]
+    fn high_dpi_window_maps_to_host_pixels() {
+        let screen = vec2(1920.0, 1080.0);
+        for ppp in [1.0f32, 1.25, 1.5, 2.0] {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0 / ppp, 720.0 / ppp));
+            let xf = ViewXf { rect, scale: fit_scale(rect, screen), center: pos2(960.0, 540.0) };
+            for (phys, want) in [((0.0, 0.0), (0.0, 0.0)), ((640.0, 360.0), (960.0, 540.0)), ((1279.0, 719.0), (1918.0, 1078.0)), ((320.0, 180.0), (480.0, 270.0))] {
+                let p = pos2(phys.0 / ppp, phys.1 / ppp);
+                let (nx, ny) = xf.norm(p, screen).unwrap_or_else(|| panic!("ppp {ppp} {phys:?} off-screen"));
+                let (hx, hy) = (host_px(nx, screen.x), host_px(ny, screen.y));
+                assert!((hx - want.0).abs() <= 1.5 && (hy - want.1).abs() <= 1.5, "ppp {ppp} phys {phys:?} -> host ({hx},{hy}), want {want:?}");
+            }
+        }
+    }
+
+    /// Window with a different aspect: letterbox bars do not send input, and
+    /// resizing keeps the picture centred.
+    #[test]
+    fn letterbox_and_resize() {
+        let screen = vec2(1920.0, 1080.0);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1000.0)); // tall window
+        let xf = ViewXf { rect, scale: fit_scale(rect, screen), center: pos2(960.0, 540.0) };
+        assert!(xf.norm(pos2(500.0, 10.0), screen).is_none(), "top bar");
+        assert!(xf.norm(pos2(500.0, 990.0), screen).is_none(), "bottom bar");
+        let (nx, ny) = xf.norm(pos2(500.0, 500.0), screen).unwrap();
+        assert_eq!((host_px(nx, 1920.0), host_px(ny, 1080.0)), (960.0, 540.0));
+        assert!(xf.norm(pos2(1001.0, 500.0), screen).is_none(), "outside window");
+    }
+
+    /// Zoomed in 2x around a point: window centre is that host pixel.
+    #[test]
+    fn zoomed_mapping() {
+        let screen = vec2(1920.0, 1080.0);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0));
+        let xf = ViewXf { rect, scale: fit_scale(rect, screen) * 2.0, center: pos2(400.0, 300.0) };
+        let (nx, ny) = xf.norm(pos2(480.0, 270.0), screen).unwrap();
+        assert_eq!((host_px(nx, 1920.0), host_px(ny, 1080.0)), (400.0, 300.0));
+        let (nx, _) = xf.norm(pos2(490.0, 270.0), screen).unwrap(); // 10 points right = 10 host px at 1 pt/px
+        assert_eq!(host_px(nx, 1920.0), 410.0);
+    }
+
     #[test]
     fn host_parsing() {
         assert_eq!(split_host("the21th"), ("the21th".into(), fd_proto::DEFAULT_PORT));
