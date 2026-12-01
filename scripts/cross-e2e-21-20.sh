@@ -34,7 +34,7 @@ chmod 700 "$LOGDIR"
 cleanup() {
   set +e
   if [ -n "${RELAY_PID:-}" ]; then kill "$RELAY_PID" 2>/dev/null; wait "$RELAY_PID" 2>/dev/null; fi
-  ssh -o BatchMode=yes -o ConnectTimeout=10 the21th "pkill -f 'freedomdesk.*--config-dir $CFG_HOST_REMOTE' 2>/dev/null || true; rm -rf $CFG_HOST_REMOTE" || true
+  ssh -o BatchMode=yes -o ConnectTimeout=10 the21th "[ -f $CFG_HOST_REMOTE/host.pid ] && kill \$(cat $CFG_HOST_REMOTE/host.pid) 2>/dev/null; rm -rf $CFG_HOST_REMOTE" || true
   rm -rf "$CFG_VIEW"
 }
 trap cleanup EXIT
