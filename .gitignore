@@ -13,3 +13,8 @@
 /release/
 *.pdb
 *.dSYM/
+
+# local test secrets / leftovers
+.e2e-secrets/
+*.bak-*
+agent-run.log.*
