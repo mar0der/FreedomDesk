@@ -1,9 +1,10 @@
 # STATUS — FreedomDesk PO (the21th)
 
-_Last updated: 2026-11-29 — branch `windows-viewer-relay` (the20th Cursor session)_
+_Last updated: 2026-12-01 — branch `windows-viewer-relay` (the20th, desk-win-builder Milestone 1)_
 
 ## Now (windows-viewer-relay @ the20th, Phase A)
 - **Windows viewer cross-build:** `freedomdesk.exe` via `x86_64-pc-windows-gnu` (viewer-only; host gated Linux). **PE subsystem Windows GUI** (double-click: no console; `build.rs` `-mwindows`, `--features console` for CONSOLE). Manifest asInvoker + PerMonitorV2 DPI.
+- **Milestone 1 (1 Dec):** saved relay token per machine (masked editor field, `<config>/relay-tokens` 0600, `freedomdesk relay-token`), so a saved relay machine connects on double-click; `keyboard-polish` cherry-picked (AltGr/Option text, Ctrl+Alt+Del + Super buttons); high-DPI mapping unit tests; cross-machine relay e2e host the21th → relay/viewer the20th passed.
 - **GUI polish:** saved `relay://…` machines, friendly connect errors, **auto-reconnect with backoff** after unintended session drops (not after Disconnect).
 - **Agent + MCP:** `freedomdesk agent` / `freedomdesk mcp` merged from `agent-interface` (clipboard caps + relay addresses). See `docs/agent-interface.md`.
 - **fd-relay:** `fd-relay` / `freedomdesk relay` — pairing tokens, TCP + WebSocket, opaque splice. E2E `scripts/relay-e2e.sh` passed on the20th (ports 47882, DISPLAY).
@@ -25,7 +26,7 @@ _Last updated: 2026-11-29 — branch `windows-viewer-relay` (the20th Cursor sess
 |---|---|
 | `agent-interface` | **pushed** (ad04be3, Petar OK): `freedomdesk agent` CLI + `freedomdesk mcp` stdio server (H4 first cut), read-only default, agent.toml opt-in, kill switch, security-reviewed. Policy mode OFF by default: a shell-capable agent can bypass the allow-list (documented). Untested against real host/X/clients. Based on `clipboard`. |
 | `clipboard` | local: opt-in text clipboard sync, capability-negotiated |
-| `keyboard-polish` | local: Mac Option / AltGr text, Ctrl+Alt+Del + Super buttons; Windows AltGr gap remains |
+| `keyboard-polish` | local: Mac Option / AltGr text, Ctrl+Alt+Del + Super buttons; **also cherry-picked into `windows-viewer-relay`** (1 Dec); needs a real Windows keyboard check |
 | `ios-viewer` | local: `fd-viewer-core` (C ABI, gestures) + plan; no iOS build possible here |
 No merge to main, tag or release without Petar's OK. Decisions: outbox/DECISIONS.md (D1–D20).
 

@@ -48,7 +48,22 @@ freedomdesk.exe --config-dir $env:APPDATA\FreedomDesk\doka-viewer view `
 
 Copy the viewer identity (`identity.key`) and token file privately; never publish pairing tokens. A pre-authorized viewer fingerprint skips the host consent prompt.
 
-Or save in the machine list (GUI) with address `relay://SESSION@wss://host/path` and pass `--relay-token-file` when connecting.
+### Easiest: save it in the GUI (double-click, no flags)
+
+1. Double-click `freedomdesk.exe` → **➕ Add machine**.
+2. Address: `relay://SESSION@wss://desk-relay.example.com/v1/relay` (the `wss://` is required).
+3. Paste the **viewer** token into **Relay token** (masked). Leave Fingerprint empty to check it on first connect, or paste it.
+4. Save → **Connect**. Next time just click Connect.
+
+The token is stored in `%APPDATA%\FreedomDesk\freedomdesk\config\relay-tokens` (per-user profile, same place as `identity.key`; `0600` on Linux/macOS), never in the `machines` list. Edit the machine to replace the token (leave the field empty to keep it) or tick **Forget the saved token**. Removing the machine forgets it too.
+
+Without a GUI (scripts, agents), save it once from a file or stdin — never as a command-line argument:
+
+```powershell
+Get-Content .\relay.token | .\freedomdesk.exe relay-token "relay://myhome@wss://desk-relay.example.com/v1/relay" --stdin
+```
+
+`view`, `agent` and `mcp` then use the saved token for that address; `--relay-token(-file)` still overrides it.
 
 ## Direct (LAN / Tailscale) still works
 
@@ -62,7 +77,8 @@ The GUI shows **Via relay** vs **Direct** while connecting.
 
 - `freedomdesk relay` — run relay (alias for `fd-relay`)
 - Host/viewer relay flags: `--relay`, `--relay-session`, `--relay-token`, `--relay-token-file`
-- `freedomdesk agent` / `freedomdesk mcp` — agent control; saved `relay://SESSION@wss://host/path` addresses work like the GUI. See [docs/agent-interface.md](agent-interface.md).
+- `freedomdesk relay-token ADDRESS --stdin | --token-file PATH | --forget` — saved per-machine viewer token
+- `freedomdesk agent` / `freedomdesk mcp` — agent control; saved `relay://SESSION@wss://host/path` addresses work like the GUI (saved token used automatically). See [docs/agent-interface.md](agent-interface.md).
 - Windows `freedomdesk.exe` is built as **Windows GUI** subsystem (no console on double-click). Subcommands attach a console; use hidden `--console` on the GUI entry or `cargo build --features console` for a CONSOLE binary when debugging.
 
 ## Signing

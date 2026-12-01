@@ -55,3 +55,37 @@ CLI build with console: `cargo build --features console --target x86_64-pc-windo
 1. Petar: test `freedomdesk.exe` on Doka Windows laptop.
 2. Guardian: the18th deploy after cross-machine relay test.
 3. Optional: push `windows-viewer-relay` to `the21th` only (not GitHub until approved).
+---
+
+# Milestone 1 — desk-win-builder (the20th, 1 Dec 2026)
+
+Scope: `~/Developer/_po/desk/builders/win.md` → "Milestone 1 scope — PO, 1 Dec 2026". Local commits only, not pushed.
+
+| # | Item | Result |
+|---|------|--------|
+| 0 | Hygiene | `.e2e-secrets/`, `*.bak-*`, `agent-run.log.*` ignored; `client.rs.bak-http11` deleted (= pre-564d0d3 file); `docs/briefs/` removed (copy of PO inbox); `scripts/cross-e2e-21-20.sh` committed |
+| 1 | Baseline | `cargo test` OK; Windows `--features vendored-openssl` build OK (PE GUI subsystem); `scripts/relay-e2e.sh` OK (needs `. /usr/local/bin/the20th-env` for X auth) |
+| 2 | Cross-machine e2e | **Passed twice**: host the21th (127.0.0.1:47891, outbound) → fd-relay the20th `100.115.64.43:47890` → viewer the20th, frames decoded. the21th `FreedomDesk-win-wt` fast-forwarded to 0a437d7 (no edits) and rebuilt there. Script fixes: tokens via 0600 files (not argv), remote config in `/tmp`, cleanup by pid (old `pkill -f` killed its own ssh shell and left the temp dir). Everything shut down; system `freedomdesk.service` untouched on both |
+| 3 | Saved relay token UX | Done. Masked **Relay token** field in the machine editor (keep / replace / forget); stored in `<config>/relay-tokens` (0600; per-user `%APPDATA%` on Windows), never in `machines`; follows address edits, removed with the machine. `viewer::connect` falls back to it → GUI, `view`, `agent`, `mcp` all work without flags. New `freedomdesk relay-token ADDR --stdin/--token-file/--forget`. Tests: store save/load/rename/forget/0600/validation, editor lifecycle, token not in machines file. `relay-e2e.sh` now connects via the saved token. Error strings never contain the token |
+| 4 | Windows input | `keyboard-polish` (1608fc7, dc96c14) cherry-picked **cleanly** → 71e29f5, 7cc27f9. High-DPI: pointer math moved to `ViewXf::norm`/`fit_scale` (no behaviour change) + tests for 100/125/150/200 % DPI, letterbox, resize, zoom |
+| 5 | wine smoke | Skipped: wine not installed (not installing it) |
+| 6 | Docs | `docs/windows-relay-connect.md` (GUI token steps, `relay-token`), STATUS.md, this file |
+
+Tests: workspace 118 passed, 0 failed, 2 ignored.
+Exe: `target/x86_64-pc-windows-gnu/release/freedomdesk.exe` 13,069,312 B, sha256 `568c7b7299078852f73d926dabc631ef18eaea46c473c5d9d39034091b36a687` (at 0557f3a, unsigned).
+
+Commits: ffd7f8d, 0a437d7, f9b0d9f, 7d389bb, 71e29f5, 7cc27f9, 0557f3a (+ this docs commit).
+
+## Petar to test on the Doka laptop
+1. Copy `freedomdesk.exe` to a user folder, double-click (SmartScreen: More info → Run anyway; unsigned).
+2. Add machine: address `relay://SESSION@wss://<relay host>/<path>`, paste the **viewer** token in Relay token, Save, Connect. Check the fingerprint against `freedomdesk id` on the host.
+3. Close and reopen the exe → Connect again without re-entering anything.
+4. Typing: AltGr characters (e.g. `@`, `€` on a BG/DE layout), toolbar Ctrl+Alt+Del and Super buttons.
+5. 125/150 % display scaling: clicks land where the cursor is, after resize and zoom.
+
+## Notes for the PO / Guardian
+- A long-running relay host on the20th (`--relay wss://www.petarpetkov.com/freedomdesk/relay --relay-session the20th`, started 29 Nov 23:48, config `~/.config/freedomdesk-relay`) runs from **this tree's `target/release/freedomdesk`**. Do not `cargo clean` this `target/`; better to install that binary to `~/.local/opt/freedomdesk/bin` and point the process there. Left running, untouched.
+- Windows token file relies on the default per-user `%APPDATA%` ACL (same as `identity.key`); no explicit ACL is set.
+- Windows AltGr through egui-winit still needs a real-keyboard check (step 4 above).
+
+## DONE_WINDOWS_VIEWER_RELAY
