@@ -26,7 +26,7 @@ fi
 read -r SESS HTOK VTOK < "$SECRET_DIR/pairing"
 
 CFG_VIEW=$(mktemp -d /tmp/fd-e2e-view.XXXXXX)
-CFG_HOST_REMOTE="\$HOME/Developer/FreedomDesk-win-wt/.e2e-host-cfg"
+CFG_HOST_REMOTE="/tmp/fd-e2e-host-cfg"  # outside the fetch-only worktree
 LOGDIR="$SECRET_DIR/logs"
 mkdir -p "$LOGDIR"
 chmod 700 "$LOGDIR"
@@ -59,26 +59,21 @@ echo "=== start host on the21th (DISPLAY=:0, port ${HOST_PORT}, relay outbound) 
 # Copy pairing host token to the21th 0600 file without echoing
 ssh -o BatchMode=yes -o ConnectTimeout=15 the21th "mkdir -p $CFG_HOST_REMOTE && chmod 700 $CFG_HOST_REMOTE"
 # Send only needed fields via stdin to a remote file
-{
-  echo "$SESS"
-  echo "$HTOK"
-} | ssh -o BatchMode=yes the21th "umask 077; cat > $CFG_HOST_REMOTE/host-relay.env"
-# host-relay.env is two lines: session, token — remote script reads it
+printf '%s\n' "$HTOK" | ssh -o BatchMode=yes the21th "umask 077; cat > $CFG_HOST_REMOTE/host.token"
+# host.token is 0600; passed with --relay-token-file so it never hits the process list
 
 ssh -o BatchMode=yes the21th "set -e
 export PATH=\$HOME/.local/bin:\$HOME/.cargo/bin:\$PATH
 export DISPLAY=:0
 export XAUTHORITY=/run/user/1000/gdm/Xauthority
 BIN=\$HOME/Developer/FreedomDesk-win-wt/target/release
-SESS=\$(sed -n '1p' $CFG_HOST_REMOTE/host-relay.env)
-HTOK=\$(sed -n '2p' $CFG_HOST_REMOTE/host-relay.env)
 # host fingerprint
 \$BIN/freedomdesk --config-dir $CFG_HOST_REMOTE id 2>/dev/null | awk '/Device fingerprint/{print \$NF}' > $CFG_HOST_REMOTE/fp
 nohup \$BIN/freedomdesk --config-dir $CFG_HOST_REMOTE host \
   --bind 127.0.0.1 --port $HOST_PORT --once \
   --unattended-viewer '$VIEW_FP' \
   --relay tcp://${RELAY_IP}:${RELAY_PORT} \
-  --relay-session \"\$SESS\" --relay-token \"\$HTOK\" \
+  --relay-session '$SESS' --relay-token-file $CFG_HOST_REMOTE/host.token \
   >$CFG_HOST_REMOTE/host.log 2>&1 &
 echo \$! > $CFG_HOST_REMOTE/host.pid
 sleep 0.8
@@ -93,11 +88,13 @@ HOST_FP=$(ssh -o BatchMode=yes the21th "cat $CFG_HOST_REMOTE/fp")
 echo "host_fp=$HOST_FP"
 
 echo "=== viewer on the20th via relay (headless, 3 frames) ==="
-# token via env file, not printed
+# token via 0600 file, not on the command line
+VTOK_FILE="$CFG_VIEW/relay.token"
+( umask 077; printf '%s\n' "$VTOK" > "$VTOK_FILE" )
 set +e
 "$BIN20/freedomdesk" --config-dir "$CFG_VIEW" view \
   "relay://${SESS}@${RELAY_IP}:${RELAY_PORT}" \
-  --relay-token "$VTOK" \
+  --relay-token-file "$VTOK_FILE" \
   --expect-fingerprint "$HOST_FP" --trust-new \
   --headless --frames 3 --seconds 20 \
   >"$LOGDIR/viewer.log" 2>&1
