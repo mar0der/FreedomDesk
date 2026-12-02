@@ -15,7 +15,7 @@ pub enum Role {
     Viewer,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub enum ClientMsg {
     Join {
         role: Role,
@@ -32,6 +32,20 @@ pub enum ServerMsg {
     /// Both peers present; switch to opaque forwarding.
     Ready,
     Error { message: String },
+}
+
+/// Never prints the token.
+impl std::fmt::Debug for ClientMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClientMsg::Join { role, session_id, .. } => f
+                .debug_struct("Join")
+                .field("role", role)
+                .field("session_id", session_id)
+                .field("token", &"<redacted>")
+                .finish(),
+        }
+    }
 }
 
 pub fn encode_ctrl<T: Serialize>(msg: &T) -> Result<Vec<u8>, postcard::Error> {
@@ -77,5 +91,12 @@ mod tests {
                 assert_eq!(session_id, "home-pc");
             }
         }
+    }
+
+    #[test]
+    fn debug_redacts_token() {
+        let m = ClientMsg::Join { role: Role::Host, session_id: "s".into(), token: Zeroizing::new("sekrit-token".into()) };
+        let d = format!("{m:?}");
+        assert!(!d.contains("sekrit") && d.contains("redacted"), "{d}");
     }
 }

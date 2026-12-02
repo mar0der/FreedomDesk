@@ -533,6 +533,13 @@ fn create_private_dir(dir: &Path) -> Result<()> {
 
 #[cfg(not(unix))]
 fn create_private_dir(dir: &Path) -> Result<()> {
+    // Only lock down a folder we create: a protected DACL with inheritance
+    // would be pushed down to everything already inside an existing folder
+    // (e.g. a --config-dir pointing at the profile). Secret files get their
+    // own user-only ACL regardless.
+    if dir.exists() {
+        return Ok(());
+    }
     std::fs::create_dir_all(dir)?;
     restrict_to_owner(dir)
 }

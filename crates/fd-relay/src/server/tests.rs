@@ -357,3 +357,23 @@ async fn ws_both_sides_bulk_full_duplex() {
     let b = run(viewer, pattern(2), pattern(1));
     assert!(a.join().unwrap() && b.join().unwrap(), "data corrupted or stalled");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spliced_pair_counts_both_connections() {
+    // Review finding: the joiner's slot was released at handoff, so caps
+    // counted an active pair as one connection.
+    let addr = start(Limits { max_conns: 2, ..quick() }).await;
+    let mut h = join(addr, Role::Host, "s1", HT).await;
+    assert!(matches!(recv(&mut h).await, Some(ServerMsg::WaitPeer)));
+    let mut v = join(addr, Role::Viewer, "s1", VT).await;
+    assert!(matches!(recv(&mut v).await, Some(ServerMsg::Ready)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut third = TcpStream::connect(addr).await.unwrap();
+    assert!(closed(&mut third).await, "third connection admitted while a pair holds both slots");
+    // After the pair ends, slots are free again.
+    drop(h);
+    drop(v);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut h = join(addr, Role::Host, "s1", HT).await;
+    assert!(matches!(recv(&mut h).await, Some(ServerMsg::WaitPeer)));
+}

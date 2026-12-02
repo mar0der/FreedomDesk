@@ -64,7 +64,9 @@ impl Default for Limits {
         Self {
             handshake_timeout: Duration::from_secs(10),
             max_ctrl: 1024,
-            max_ws_message: 256 * 1024,
+            // Clients send <= 32 KiB per message. This cap also bounds what an
+            // unauthenticated WebSocket can make us buffer before its Join.
+            max_ws_message: 64 * 1024,
             max_conns: 256,
             max_conns_per_ip: 16,
             exempt_loopback: true,
@@ -168,7 +170,9 @@ struct Waiter {
 }
 
 enum Handoff {
-    Partner(Peer, u64, oneshot::Receiver<()>),
+    /// Partner peer, pair id, cancel signal, and the partner's connection
+    /// slot (held for the whole splice so caps count both sides).
+    Partner(Peer, u64, oneshot::Receiver<()>, ConnGuard),
 }
 
 impl RelayServer {
@@ -217,8 +221,7 @@ impl RelayServer {
             let _ = stream.set_nodelay(true);
             let state = state.clone();
             tokio::spawn(async move {
-                let _guard = guard;
-                if let Err(e) = handle_incoming(stream, peer, state).await {
+                if let Err(e) = handle_incoming(stream, peer, state, guard).await {
                     log::info!("relay peer {peer}: {e:#}");
                 }
             });
@@ -379,14 +382,14 @@ impl PeerWrite {
 
 // ------------------------------------------------------------ handshake
 
-async fn handle_incoming(stream: TcpStream, peer: SocketAddr, state: Arc<State>) -> Result<()> {
+async fn handle_incoming(stream: TcpStream, peer: SocketAddr, state: Arc<State>, guard: ConnGuard) -> Result<()> {
     let hs = state.limits.handshake_timeout;
     let (p, role, session) = match tokio::time::timeout(hs, handshake(stream, &state)).await {
         Ok(r) => r?,
         Err(_) => bail!("handshake timed out"),
     };
     log::info!("{peer}: {role:?} joined session {session}");
-    if let Err(e) = pair(p, role, &session, &state).await {
+    if let Err(e) = pair(p, role, &session, &state, guard).await {
         log::info!("{peer}: session {session} ({role:?}): {e:#}");
     }
     Ok(())
@@ -440,7 +443,7 @@ async fn handshake(mut stream: TcpStream, state: &State) -> Result<(Peer, Role, 
 
 // ------------------------------------------------------------ pairing
 
-async fn pair(mut me: Peer, role: Role, session: &str, state: &Arc<State>) -> Result<()> {
+async fn pair(mut me: Peer, role: Role, session: &str, state: &Arc<State>, guard: ConnGuard) -> Result<()> {
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let other = match role {
         Role::Host => Role::Viewer,
@@ -464,12 +467,12 @@ async fn pair(mut me: Peer, role: Role, session: &str, state: &Arc<State>) -> Re
         if let Some((_, c)) = old {
             let _ = c.send(()); // the older pair is closed
         }
-        if let Err(e) = me.send(&ServerMsg::Ready).await {
+        if let Err(e) = send_t(&mut me, &ServerMsg::Ready).await {
             clear_active(state, session, id);
             restore_waiter(state, session, other, w);
             return Err(e);
         }
-        if w.tx.send(Handoff::Partner(me, id, cancel_rx)).is_err() {
+        if w.tx.send(Handoff::Partner(me, id, cancel_rx, guard)).is_err() {
             clear_active(state, session, id);
             bail!("partner left during handoff");
         }
@@ -498,6 +501,17 @@ fn restore_waiter(state: &State, session: &str, role: Role, w: Waiter) {
     }
 }
 
+/// Control messages to a peer must not block a task forever (a client with
+/// a valid token that stops reading would otherwise pin it).
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn send_t(p: &mut Peer, msg: &ServerMsg) -> Result<()> {
+    match tokio::time::timeout(SEND_TIMEOUT, p.send(msg)).await {
+        Ok(r) => r,
+        Err(_) => bail!("send timed out"),
+    }
+}
+
 async fn wait_on(
     mut me: Peer,
     mut rx: oneshot::Receiver<Handoff>,
@@ -508,50 +522,68 @@ async fn wait_on(
 ) -> Result<()> {
     let l = &state.limits;
     let deadline = tokio::time::Instant::now() + l.max_wait;
-    me.send(&ServerMsg::WaitPeer).await?;
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + l.keepalive, l.keepalive);
-    loop {
+    let mut first = true;
+    let handoff = loop {
+        if first {
+            first = false;
+            if send_t(&mut me, &ServerMsg::WaitPeer).await.is_err() {
+                break None;
+            }
+        }
         tokio::select! {
             h = &mut rx => {
-                return match h {
-                    Ok(Handoff::Partner(partner, pair_id, cancel)) => {
-                        // Slot already cleared by the partner.
-                        if me.send(&ServerMsg::Ready).await.is_err() {
-                            clear_active(state, session, pair_id);
-                            bail!("waiting peer gone at pairing");
-                        }
-                        let (host, viewer) = match role {
-                            Role::Host => (me, partner),
-                            Role::Viewer => (partner, me),
-                        };
-                        let why = splice(host, viewer, cancel, l).await;
-                        clear_active(state, session, pair_id);
-                        log::info!("session {session}: ended ({why})");
-                        Ok(())
-                    }
+                match h {
+                    Ok(h) => break Some(h),
                     Err(_) => {
-                        let _ = me.send(&ServerMsg::Error { message: ERR_REPLACED.into() }).await;
+                        let _ = send_t(&mut me, &ServerMsg::Error { message: ERR_REPLACED.into() }).await;
                         bail!("replaced");
                     }
-                };
+                }
             }
             _ = tick.tick() => {
-                if me.send(&ServerMsg::WaitPeer).await.is_err() {
-                    clear_waiter(state, session, role, id);
-                    bail!("keepalive failed");
+                if send_t(&mut me, &ServerMsg::WaitPeer).await.is_err() {
+                    break None;
                 }
             }
             _ = tokio::time::sleep_until(deadline) => {
                 clear_waiter(state, session, role, id);
-                let _ = me.send(&ServerMsg::Error { message: ERR_EXPIRED.into() }).await;
+                // A partner may have been handed over in the same instant.
+                if let Ok(h) = rx.try_recv() {
+                    break Some(h);
+                }
+                let _ = send_t(&mut me, &ServerMsg::Error { message: ERR_EXPIRED.into() }).await;
                 bail!("wait expired");
             }
             why = me.closed_while_waiting() => {
-                clear_waiter(state, session, role, id);
-                bail!("{why}");
+                log::debug!("session {session}: waiting {role:?} {why}");
+                break None;
             }
         }
+    };
+    let Some(Handoff::Partner(partner, pair_id, cancel, partner_guard)) = handoff else {
+        // Our client is gone (or unwritable). If a partner was handed over in
+        // the meantime, release its active entry; dropping it closes it.
+        clear_waiter(state, session, role, id);
+        if let Ok(Handoff::Partner(_, pair_id, ..)) = rx.try_recv() {
+            clear_active(state, session, pair_id);
+        }
+        bail!("waiting peer gone");
+    };
+    // Slot already cleared by the partner.
+    if send_t(&mut me, &ServerMsg::Ready).await.is_err() {
+        clear_active(state, session, pair_id);
+        bail!("waiting peer gone at pairing");
     }
+    let (host, viewer) = match role {
+        Role::Host => (me, partner),
+        Role::Viewer => (partner, me),
+    };
+    let why = splice(host, viewer, cancel, l).await;
+    drop(partner_guard);
+    clear_active(state, session, pair_id);
+    log::info!("session {session}: ended ({why})");
+    Ok(())
 }
 
 fn clear_waiter(state: &State, session: &str, role: Role, id: u64) {

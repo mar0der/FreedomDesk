@@ -234,14 +234,24 @@ fn bridge_local_tcp(relay: TcpStream) -> Result<TcpStream> {
     Ok(client)
 }
 
+/// A connected loopback socket pair. Another local process could race to
+/// connect to the ephemeral port first, so accept until the peer is ours.
 fn loopback_pair() -> Result<(TcpStream, TcpStream)> {
     let listener = TcpListener::bind("127.0.0.1:0").context("loopback listener")?;
     let addr = listener.local_addr()?;
     let client = TcpStream::connect(addr)?;
-    let server = listener.accept()?.0;
-    client.set_nodelay(true)?;
-    server.set_nodelay(true)?;
-    Ok((client, server))
+    let me = client.local_addr()?;
+    listener.set_nonblocking(false)?;
+    for _ in 0..8 {
+        let (server, from) = listener.accept()?;
+        if from == me {
+            client.set_nodelay(true)?;
+            server.set_nodelay(true)?;
+            return Ok((client, server));
+        }
+        log::warn!("relay bridge: dropped a foreign loopback connection from {from}");
+    }
+    bail!("relay bridge: could not set up the loopback connection")
 }
 
 fn copy_bidirectional_tcp(mut a: TcpStream, mut b: TcpStream) {

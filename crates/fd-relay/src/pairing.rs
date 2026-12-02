@@ -41,7 +41,9 @@ impl PairingTable {
         let text = std::fs::read_to_string(path)?;
         let t = Self::new();
         for (i, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap_or("").trim();
+            // `#` starts a comment at the line start or after whitespace only,
+            // so tokens may contain `#`.
+            let line = strip_comment(line).trim();
             if line.is_empty() {
                 continue;
             }
@@ -92,6 +94,16 @@ impl PairingTable {
             .map(|(k, v)| (k.clone(), (v.host.clone(), v.viewer.clone())))
             .collect()
     }
+}
+
+fn strip_comment(line: &str) -> &str {
+    let b = line.as_bytes();
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) {
+            return &line[..i];
+        }
+    }
+    line
 }
 
 /// Session ids are short, printable, no whitespace (safe to log).
@@ -168,6 +180,9 @@ mod tests {
         std::fs::write(&p, "# comment\nhome hosttok12 viewtok12 # trailing\n\n").unwrap();
         let t = PairingTable::load_file(&p).unwrap();
         assert!(t.check("home", Role::Viewer, "viewtok12"));
+        std::fs::write(&p, "home host#tok12 view#tok12 # c\n").unwrap();
+        let t = PairingTable::load_file(&p).unwrap();
+        assert!(t.check("home", Role::Host, "host#tok12"));
         std::fs::write(&p, "home onlytwo\n").unwrap();
         assert!(PairingTable::load_file(&p).is_err());
     }

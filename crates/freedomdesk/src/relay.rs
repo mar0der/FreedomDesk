@@ -5,11 +5,22 @@ use fd_relay::{dial_relay_opts, DialOptions};
 use fd_relay_proto::Role;
 use std::net::TcpStream;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct RelayConnect {
     pub url: String,
     pub session_id: String,
     pub token: String,
+}
+
+/// Never prints the token.
+impl std::fmt::Debug for RelayConnect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayConnect")
+            .field("url", &self.url)
+            .field("session_id", &self.session_id)
+            .field("token", &if self.token.is_empty() { "<none>" } else { "<redacted>" })
+            .finish()
+    }
 }
 
 /// `relay://SESSION@HOST:PORT` or `relay+direct` fields from CLI.
@@ -121,8 +132,8 @@ pub fn set_saved_token(dir: &std::path::Path, address: &str, token: Option<&str>
     use std::io::Write;
     if let Some(t) = token {
         let t = t.trim();
-        if t.len() < 8 || t.len() > 512 || t.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            bail!("relay token must be 8–512 characters with no spaces");
+        if t.len() < 8 || t.len() > fd_relay_proto::MAX_TOKEN || t.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            bail!("relay token must be 8–{} characters with no spaces", fd_relay_proto::MAX_TOKEN);
         }
     }
     let mut tokens = load_tokens(dir)?;
@@ -131,8 +142,6 @@ pub fn set_saved_token(dir: &std::path::Path, address: &str, token: Option<&str>
         tokens.push((address.to_string(), t.trim().to_string()));
     }
     std::fs::create_dir_all(dir)?;
-    #[cfg(windows)]
-    fd_crypto::restrict_to_owner(dir)?;
     let path = tokens_path(dir);
     if tokens.is_empty() {
         match std::fs::remove_file(&path) {
@@ -215,6 +224,9 @@ mod tests {
         let d = tmpdir("b");
         assert!(set_saved_token(&d, "relay://x@y", Some("short")).is_err());
         assert!(set_saved_token(&d, "relay://x@y", Some("has space inside")).is_err());
+        assert!(set_saved_token(&d, "relay://x@y", Some(&"a".repeat(fd_relay_proto::MAX_TOKEN + 1))).is_err());
+        let rc = RelayConnect { url: "u".into(), session_id: "s".into(), token: "sekrit-token".into() };
+        assert!(!format!("{rc:?}").contains("sekrit"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -9,7 +9,6 @@ use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -87,7 +86,8 @@ struct Shared {
     /// Connections that have not yet been authorised (handshake / Hello / consent).
     pre_auth: AtomicUsize,
     /// After a denied/timed-out prompt, no new prompts for this IP until the instant.
-    prompt_cooldown: Mutex<HashMap<IpAddr, Instant>>,
+    /// Denied-prompt cooldown, keyed by [`cooldown_key`].
+    prompt_cooldown: Mutex<HashMap<String, Instant>>,
 }
 
 /// Unauthorised connections allowed at once; extra ones are dropped immediately.
@@ -97,6 +97,8 @@ const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 const HELLO_MAX: usize = 4096;
 /// How long an IP must wait for another consent prompt after a Deny/timeout.
 const PROMPT_COOLDOWN: Duration = Duration::from_secs(60);
+/// End a session when the viewer sends nothing (not even its 1 s Ping) this long.
+const VIEWER_SILENCE: Duration = Duration::from_secs(45);
 
 pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
     if !cfg!(target_os = "linux") {
@@ -261,6 +263,17 @@ impl Drop for PreAuthSlot<'_> {
     }
 }
 
+/// Relayed viewers all arrive from the loopback bridge, so key the consent
+/// cooldown by viewer key there; direct viewers by source IP (a new key per
+/// attempt must not dodge it).
+fn cooldown_key(peer: &std::net::SocketAddr, fingerprint: &str) -> String {
+    if peer.ip().is_loopback() {
+        format!("fp:{}", normalize_fingerprint(fingerprint))
+    } else {
+        format!("ip:{}", peer.ip())
+    }
+}
+
 fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
     let mut slot = PreAuthSlot(Some(&shared.pre_auth));
     let peer = stream.peer_addr()?;
@@ -282,10 +295,11 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
 
     let unattended = shared.args.unattended.iter().any(|a| normalize_fingerprint(a) == normalize_fingerprint(&fp))
         || crate::authorized::lookup(&shared.config_dir, &fp).is_some();
+    let cd_key = cooldown_key(&peer, &fp);
     if !unattended {
         let mut cd = shared.prompt_cooldown.lock().map_err(|_| anyhow!("poisoned"))?;
         cd.retain(|_, until| *until > Instant::now());
-        if cd.contains_key(&peer.ip()) {
+        if cd.contains_key(&cd_key) {
             drop(cd);
             deny(&mut session.writer, "too many recent requests; try again in a minute")?;
             return Ok(());
@@ -313,7 +327,7 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
     };
     if !allowed {
         if let Ok(mut cd) = shared.prompt_cooldown.lock() {
-            cd.insert(peer.ip(), Instant::now() + PROMPT_COOLDOWN);
+            cd.insert(cd_key, Instant::now() + PROMPT_COOLDOWN);
         }
         audit(shared, &peer, &viewer_name, &fp, "denied", Duration::ZERO);
         deny(&mut session.writer, "the host user did not allow the connection")?;
@@ -611,7 +625,12 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
                 loop {
                     // Viewer messages are small; the largest legitimate one is a clipboard
                     // (capped at CLIPBOARD_MAX_BYTES). Refuse bigger ones before allocating.
-                    let bytes = reader.recv_limited(fd_proto::CLIPBOARD_MAX_BYTES + 64 * 1024, None)?;
+                    // Viewers ping every second; a silent viewer is gone (dropped
+                    // link, sleep). Ending here frees the host to take the next
+                    // connection or re-register with the relay.
+                    let bytes = reader
+                        .recv_limited(fd_proto::CLIPBOARD_MAX_BYTES + 64 * 1024, Some(Instant::now() + VIEWER_SILENCE))
+                        .context("viewer went silent or disconnected")?;
                     match fd_proto::decode::<ViewerMsg>(&bytes)? {
                         ViewerMsg::Input(ev) => {
                             counters.inputs.fetch_add(1, Ordering::Relaxed);
@@ -1086,6 +1105,14 @@ pub fn hostname() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cooldown_keys() {
+        let lo: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let lan: std::net::SocketAddr = "100.64.0.9:5000".parse().unwrap();
+        assert_ne!(super::cooldown_key(&lo, "AAAA-BBBB"), super::cooldown_key(&lo, "CCCC-DDDD"));
+        assert_eq!(super::cooldown_key(&lan, "AAAA-BBBB"), super::cooldown_key(&lan, "CCCC-DDDD"));
+    }
+
     #[test]
     fn relay_retry_backoff() {
         use std::time::Duration;
