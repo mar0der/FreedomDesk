@@ -125,3 +125,22 @@ Notes for PO / Guardian:
 Doka-laptop checks are unchanged from Milestone 1 (saved token connect, AltGr, 125/150 % clicks), plus: `Get-Item freedomdesk.exe | % VersionInfo` shows FreedomDesk 0.1.0, and `icacls "$env:APPDATA\FreedomDesk\freedomdesk\config\relay-tokens"` lists only the user.
 
 ## DONE_WINDOWS_HARDENING
+
+---
+
+# Milestone 3 — robustness (the20th, 3 Dec 2026)
+
+Scope: `~/Developer/_po/desk/builders/win.md` → "PO, 3 Dec 2026 ~03:10". Local commits only, no push, nothing on the18th, no UI on the20th's display.
+
+**A. Relay-host binary refreshed (03:07):** `~/.local/opt/freedomdesk/bin/freedomdesk` = 9a16a42 build (rollback copy `freedomdesk.5acb1a8` beside it); `~/.local/opt/fd-relay/bin/fd-relay` refreshed too (`fd-relay.5acb1a8` kept; binary only, nothing started). Service restarted: installed path, same fingerprint `EQSY-…-J5PO`, "Registering with relay", :443 ESTABLISHED. The the18th relay predates keepalives, so the host now logs "relay went silent; re-registering" every ~2 min and re-registers immediately (verified 03:09:39) — expected until that relay is upgraded. No rollback needed.
+
+| # | Item | Result |
+|---|------|--------|
+| 1 | Property/fuzz tests | proptest (stable). cargo-fuzz needs nightly (only stable installed) → not used. Covered: fd-proto decode (arbitrary + mutated valid + roundtrips + huge length prefixes), fd-relay-proto control frames, fd-crypto Noise handshake garbage + garbage/bit-flipped frames on a live session, live relay fuzz (raw/odd frames/WS) with a tokio panic hook, host `crop_rect` from any SetView, fd-input keysym/coords/scroll, fd-codec `fit_size`, viewer-name sanitising, addresses/fingerprints, config files. Long runs (each < 10 min): 300k proto, 300k relay-proto, 3k Noise, 4k live relay, 50k parsers — clean. **Found:** `fit_size` divide-by-zero for a 0 px source (host-side value, not viewer-controlled) → fixed + regression test. 7a44d73 |
+| 2 | rustls | Done (contained). rustls 0.23 + ring + rustls-platform-verifier (Windows cert store → corporate inspection CAs work; documented in `docs/windows-relay-connect.md`), HTTP/1.1 ALPN kept. OpenSSL/native-tls/`vendored-openssl` gone on all targets. Error matrix unchanged and green; live handshake-only check: TLS 1.3 + ALPN http/1.1 to the HTTP/2 nginx; expired cert → "not trusted". No relay-side TLS exists (nginx terminates), nothing to change there. **Found while checking the exe:** it imported `libstdc++-6.dll` (openh264 C++) since the first Windows build — would not start on stock Windows. Fixed: static libstdc++ via build.rs; release script now fails on any non-system DLL import. Exe 12,457,472 → **8,551,936 B**; clean build 8 → 3 min; reproducible (two clean builds `a831248e…fea1`). 499386b |
+| 3 | Consent dialog | Closed when the viewer leaves: `consent::ask` takes a still-wanted callback, host polls non-consuming `SecureReader::peer_closed()`, kills the dialog, audits `viewer_left`. Unit tests use plain processes instead of the dialog (no UI). d4d7a7e |
+| 4 | Verification | Workspace **175 passed**, 0 failed, 4 ignored (network/long-run); clippy clean Linux + Windows; `relay-e2e.sh` OK; cross-machine e2e (host the21th → relay/viewer the20th) OK on 499386b |
+
+**Exe for Petar:** `dist/windows/freedomdesk.exe` (the20th, gitignored), 8,551,936 B, sha256 `a831248e436af0350003605e895206e00c89319bcb7db04bc450bd7d30b8fea1`, code at 499386b, unsigned. This is the first build that should start on a stock Windows laptop (earlier ones needed libstdc++-6.dll). Petar's checks: double-click starts with no "DLL missing" error; then the Milestone 1/2 checks.
+
+## DONE_M3_ROBUSTNESS

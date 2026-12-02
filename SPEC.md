@@ -225,7 +225,7 @@ Policy: never expose host agent ports on `0.0.0.0` public internet by default; b
 
 ### 7.1 What ships today (M6, branch `windows-viewer-relay`, Dec 2026)
 
-- **Transport:** one listener speaks raw TCP (tests/LAN) and WebSocket; production is WSS behind nginx (TLS terminated there, relay bound to localhost). Host and viewer both dial **out**; transports may differ per side.
+- **Transport:** one listener speaks raw TCP (tests/LAN) and WebSocket; production is WSS behind nginx (TLS terminated there, relay bound to localhost). Clients use rustls with the OS trust store (corporate inspection CAs installed in the OS work), HTTP/1.1 ALPN. Host and viewer both dial **out**; transports may differ per side.
 - **Auth:** per-session host token + viewer token (pairing file, 0600). Tokens compared by SHA-256 + constant-time fold. Session ids printable ASCII ≤ 64. The relay never sees device keys; session content is Noise_XX end to end and pinned by fingerprint.
 - **Limits (defaults; `--max-conns`, `--max-conns-per-ip`, `--max-wait-secs`, `--idle-timeout-secs`, `--max-session-secs`):** handshake 10 s; control frame 1 KiB; WS message 256 KiB; 256 connections, 16 per IP (loopback/nginx exempt — rate/conn limits per client IP live in nginx); keepalive 25 s while waiting; max wait 1 h; idle 15 min; max session 12 h.
 - **Per session:** one waiting host + one waiting viewer (a newer registration replaces the older one) and one active pair (a new pair closes the old). Hosts re-register automatically; viewers give up after 45 s with "host not connected".
