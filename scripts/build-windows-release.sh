@@ -26,6 +26,9 @@ CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
 RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
 export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct 2>/dev/null || echo 0)"
 export CARGO_TARGET_DIR="$TDIR"
+# Fat LTO for the shipped exe only (-4% size vs the workspace's thin LTO;
+# Linux dev release builds keep thin LTO for faster links).
+export CARGO_PROFILE_RELEASE_LTO=fat
 # Remap, most specific first: target dir, workspace, cargo registry/git, rustup.
 export RUSTFLAGS="${RUSTFLAGS:-} \
   --remap-path-prefix=$TDIR=/build/target \

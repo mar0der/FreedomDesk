@@ -22,6 +22,12 @@ first, e.g. `osslsigncode remove-signature`). What makes it so:
 | Vendored OpenSSL compiles OPENSSLDIR/ENGINESDIR/MODULESDIR as C strings from its build dir; not remappable | the script builds in a fixed directory (`/tmp/freedomdesk-win-release`, override `FD_WIN_TARGET_DIR`) |
 | Extra C flags | none on purpose: OpenSSL stores its compiler command line in the binary, so path-mapping CFLAGS would leak paths themselves |
 
+**Size** (3 Dec 2026, rustc 1.99.1, mingw-w64 GCC 13): the workspace release profile already
+has `codegen-units = 1`, `strip`, `panic = "abort"`; the script adds fat LTO
+(`CARGO_PROFILE_RELEASE_LTO=fat`): 13,021,184 → **12,457,472 bytes** (−4.3 %), no behaviour
+change, still reproducible (sha256 `0ec81b64…7da8` at that commit). The next real lever is
+dropping vendored OpenSSL (used only for the `wss://` client) in favour of rustls — not done.
+
 Pin the toolchain when comparing across machines: record `rustc --version` and the
 mingw-w64 version (the script prints both). Plain `cargo build` without the script still
 works but embeds local paths.
