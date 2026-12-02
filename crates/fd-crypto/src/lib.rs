@@ -107,6 +107,7 @@ impl Identity {
             opts.mode(0o600);
         }
         let mut f = opts.open(path).with_context(|| format!("creating {}", path.display()))?;
+        restrict_to_owner(path)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
         Ok(())
@@ -533,7 +534,104 @@ fn create_private_dir(dir: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn create_private_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
+    restrict_to_owner(dir)
+}
+
+/// Make a secret file (or the config directory) private to the current user.
+///
+/// Unix: mode 0600 for files, 0700 for directories.
+/// Windows: replace the DACL with a protected one (no inherited ACEs) holding a
+/// single ACE: the current user, full access. On a directory the ACE is
+/// inherited by new files and subfolders.
+pub fn restrict_to_owner(path: &Path) -> Result<()> {
+    imp_restrict(path).with_context(|| format!("restricting {} to the current user", path.display()))
+}
+
+#[cfg(unix)]
+fn imp_restrict(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if std::fs::metadata(path)?.is_dir() { 0o700 } else { 0o600 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn imp_restrict(path: &Path) -> Result<()> {
+    win_acl::restrict(path, std::fs::metadata(path)?.is_dir())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn imp_restrict(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
+mod win_acl {
+    use anyhow::{bail, Result};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        AddAccessAllowedAceEx, GetLengthSid, GetTokenInformation, InitializeAcl, TokenUser, ACL, ACL_REVISION,
+        CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
+        TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    struct Token(HANDLE);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub fn restrict(path: &Path, is_dir: bool) -> Result<()> {
+        unsafe {
+            let mut h: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut h) == 0 {
+                bail!("OpenProcessToken failed ({})", GetLastError());
+            }
+            let token = Token(h);
+            let mut len = 0u32;
+            GetTokenInformation(token.0, TokenUser, std::ptr::null_mut(), 0, &mut len);
+            if len == 0 {
+                bail!("GetTokenInformation size failed ({})", GetLastError());
+            }
+            // u64 backing keeps TOKEN_USER suitably aligned.
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+            if GetTokenInformation(token.0, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) == 0 {
+                bail!("GetTokenInformation failed ({})", GetLastError());
+            }
+            let sid = (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+            // ACL header (8) + ACCESS_ALLOWED_ACE header (8) + SID, rounded to a DWORD.
+            let acl_len = (8 + 8 + GetLengthSid(sid) + 3) & !3;
+            let mut acl_buf = vec![0u32; (acl_len as usize).div_ceil(4)];
+            let acl = acl_buf.as_mut_ptr() as *mut ACL;
+            if InitializeAcl(acl, acl_len, ACL_REVISION) == 0 {
+                bail!("InitializeAcl failed ({})", GetLastError());
+            }
+            let flags = if is_dir { OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE } else { 0 };
+            if AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS, sid) == 0 {
+                bail!("AddAccessAllowedAceEx failed ({})", GetLastError());
+            }
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let rc = SetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null(),
+            );
+            if rc != 0 {
+                bail!("SetNamedSecurityInfoW failed ({rc})");
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Atomically write a file readable only by the owner.
@@ -548,6 +646,7 @@ fn write_private_file(path: &Path, data: &[u8]) -> Result<()> {
             opts.mode(0o600);
         }
         let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+        restrict_to_owner(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
     }
@@ -579,6 +678,25 @@ fn check_private_perms(_path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[cfg(unix)]
+    #[test]
+    fn restrict_to_owner_sets_private_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("fd-restrict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let f = d.join("secret");
+        std::fs::write(&f, b"x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        restrict_to_owner(&f).unwrap();
+        restrict_to_owner(&d).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(restrict_to_owner(&d.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn pair() -> (Session, Session, [u8; 32], [u8; 32]) {
         let host = Identity::generate().unwrap();

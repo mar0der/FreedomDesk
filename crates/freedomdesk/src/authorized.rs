@@ -72,6 +72,8 @@ pub fn run(dir: &Path, a: AuthorizeArgs) -> Result<()> {
     }
     let p = path(dir);
     let mut f = opts.open(&p).with_context(|| format!("opening {}", p.display()))?;
+    #[cfg(windows)]
+    fd_crypto::restrict_to_owner(&p)?;
     let pretty: Vec<String> = fp.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
     writeln!(f, "{} {}", pretty.join("-"), label)?;
     println!("Authorised {} for unattended access (no consent prompt). File: {}", pretty.join("-"), p.display());

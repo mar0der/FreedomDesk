@@ -1053,6 +1053,7 @@ dependencies = [
  "log",
  "sha2",
  "snow",
+ "windows-sys 0.59.0",
  "zeroize",
 ]
 

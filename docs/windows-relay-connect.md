@@ -55,7 +55,7 @@ Copy the viewer identity (`identity.key`) and token file privately; never publis
 3. Paste the **viewer** token into **Relay token** (masked). Leave Fingerprint empty to check it on first connect, or paste it.
 4. Save → **Connect**. Next time just click Connect.
 
-The token is stored in `%APPDATA%\FreedomDesk\freedomdesk\config\relay-tokens` (per-user profile, same place as `identity.key`; `0600` on Linux/macOS), never in the `machines` list. Edit the machine to replace the token (leave the field empty to keep it) or tick **Forget the saved token**. Removing the machine forgets it too.
+The token is stored in `%APPDATA%\FreedomDesk\freedomdesk\config\relay-tokens` (same place as `identity.key`). On Windows both files, and the config folder, get an explicit **user-only ACL** (protected DACL: one ACE, you, full control; nothing inherited from `%APPDATA%`), checkable with `icacls`; on Linux/macOS they are `0600` / `0700`, never in the `machines` list. Edit the machine to replace the token (leave the field empty to keep it) or tick **Forget the saved token**. Removing the machine forgets it too.
 
 Without a GUI (scripts, agents), save it once from a file or stdin — never as a command-line argument:
 

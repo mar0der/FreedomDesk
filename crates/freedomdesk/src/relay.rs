@@ -113,6 +113,8 @@ pub fn set_saved_token(dir: &std::path::Path, address: &str, token: Option<&str>
         tokens.push((address.to_string(), t.trim().to_string()));
     }
     std::fs::create_dir_all(dir)?;
+    #[cfg(windows)]
+    fd_crypto::restrict_to_owner(dir)?;
     let path = tokens_path(dir);
     if tokens.is_empty() {
         match std::fs::remove_file(&path) {
@@ -130,6 +132,7 @@ pub fn set_saved_token(dir: &std::path::Path, address: &str, token: Option<&str>
         opts.mode(0o600);
     }
     let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    fd_crypto::restrict_to_owner(&tmp)?;
     writeln!(f, "# FreedomDesk relay tokens: address<TAB>token — keep private")?;
     for (a, t) in &tokens {
         writeln!(f, "{a}\t{t}")?;

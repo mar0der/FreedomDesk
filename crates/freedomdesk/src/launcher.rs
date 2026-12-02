@@ -94,6 +94,7 @@ pub fn save_machines(dir: &Path, machines: &[Machine]) -> Result<()> {
         opts.mode(0o600);
     }
     let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    fd_crypto::restrict_to_owner(&tmp)?;
     writeln!(f, "# FreedomDesk saved machines: name<TAB>address<TAB>fingerprint")?;
     for m in machines {
         // Fields were validated: no tabs/newlines can be in them.
