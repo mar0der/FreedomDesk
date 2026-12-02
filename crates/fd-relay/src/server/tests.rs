@@ -377,3 +377,106 @@ async fn spliced_pair_counts_both_connections() {
     let mut h = join(addr, Role::Host, "s1", HT).await;
     assert!(matches!(recv(&mut h).await, Some(ServerMsg::WaitPeer)));
 }
+
+// ------------------------------------------------------------ fuzz / property
+
+use std::sync::atomic::AtomicUsize;
+
+/// Panics in spawned server tasks are swallowed by tokio; count them instead.
+fn panic_counter() -> &'static AtomicUsize {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name().is_some_and(|n| n.starts_with("tokio")) {
+                COUNT.fetch_add(1, Ordering::SeqCst);
+            }
+            prev(info);
+        }));
+    });
+    &COUNT
+}
+
+fn fuzz_cases(default: u32) -> u32 {
+    std::env::var("FD_PROP_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+/// Random bytes, random control frames (valid prefix, garbage body, odd
+/// lengths) and random WebSocket messages against a live relay: no task may
+/// panic, every connection ends within the handshake timeout, and the relay
+/// still pairs a real host and viewer afterwards.
+#[test]
+fn fuzz_live_relay_inputs() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+    let panics = panic_counter();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let addr = rt.block_on(start(Limits { handshake_timeout: Duration::from_millis(200), ..quick() }));
+    let before = panics.load(Ordering::SeqCst);
+
+    #[derive(Debug, Clone)]
+    enum Input {
+        Raw(Vec<u8>),
+        Frame { len: u32, body: Vec<u8> },
+        Ws(Vec<Vec<u8>>),
+    }
+    let strat = prop_oneof![
+        proptest::collection::vec(any::<u8>(), 0..300).prop_map(Input::Raw),
+        (prop_oneof![Just(0u32), 0u32..2048, Just(u32::MAX)], proptest::collection::vec(any::<u8>(), 0..300)).prop_map(|(len, mut body)| {
+            if body.len() > 6 && len % 2 == 0 {
+                body[..6].copy_from_slice(fd_relay_proto::CTRL_PREFIX);
+            }
+            Input::Frame { len, body }
+        }),
+        proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..200), 0..3).prop_map(Input::Ws),
+    ];
+    let mut runner = TestRunner::new(Config { cases: fuzz_cases(150), failure_persistence: None, ..Config::default() });
+    runner
+        .run(&strat, |input| {
+            match input {
+                Input::Raw(b) => rt.block_on(async {
+                    let mut s = TcpStream::connect(addr).await.unwrap();
+                    let _ = s.write_all(&b).await;
+                    prop_assert!(closed(&mut s).await);
+                    Ok(())
+                })?,
+                Input::Frame { len, body } => rt.block_on(async {
+                    let mut s = TcpStream::connect(addr).await.unwrap();
+                    let _ = s.write_all(&len.to_be_bytes()).await;
+                    let _ = s.write_all(&body).await;
+                    prop_assert!(closed(&mut s).await);
+                    Ok(())
+                })?,
+                Input::Ws(msgs) => {
+                    let url = format!("ws://{addr}/");
+                    std::thread::spawn(move || {
+                        if let Ok((mut ws, _)) = tungstenite::connect(url) {
+                            for m in msgs {
+                                if ws.send(tungstenite::Message::Binary(m.into())).is_err() {
+                                    break;
+                                }
+                            }
+                            if let tungstenite::stream::MaybeTlsStream::Plain(t) = ws.get_mut() {
+                                let _ = t.set_read_timeout(Some(Duration::from_secs(3)));
+                            }
+                            while ws.read().is_ok() {}
+                        }
+                    })
+                    .join()
+                    .unwrap();
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(panics.load(Ordering::SeqCst), before, "a relay task panicked");
+    // Still healthy.
+    rt.block_on(async {
+        let mut h = join(addr, Role::Host, "s1", HT).await;
+        assert!(matches!(recv(&mut h).await, Some(ServerMsg::WaitPeer)));
+        let mut v = join(addr, Role::Viewer, "s1", VT).await;
+        assert!(matches!(recv(&mut v).await, Some(ServerMsg::Ready)));
+    });
+}

@@ -1105,6 +1105,21 @@ pub fn hostname() -> String {
 
 #[cfg(test)]
 mod tests {
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 4000, failure_persistence: None, ..Default::default() })]
+        /// Any viewer SetView on any screen: an even rect inside the screen, >= 2 px.
+        #[test]
+        fn crop_rect_total(x in proptest::prelude::any::<u16>(), y in proptest::prelude::any::<u16>(),
+                           w in proptest::prelude::any::<u16>(), h in proptest::prelude::any::<u16>(),
+                           sw in 2u32..20000, sh in 2u32..20000) {
+            // As handle() builds it from the wire.
+            let r = super::ViewReq { x, y, w: w.max(1), h: h.max(1), max_w: 64, max_h: 64 };
+            let c = super::crop_rect(r, sw, sh);
+            proptest::prop_assert!(c.w >= 2 && c.h >= 2 && c.w.is_multiple_of(2) && c.h.is_multiple_of(2) && c.x.is_multiple_of(2) && c.y.is_multiple_of(2));
+            proptest::prop_assert!(c.x as u64 + c.w as u64 <= sw as u64 && c.y as u64 + c.h as u64 <= sh as u64, "{c:?} on {sw}x{sh}");
+        }
+    }
+
     #[test]
     fn cooldown_keys() {
         let lo: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();

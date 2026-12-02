@@ -19,6 +19,7 @@ repository = "https://github.com/mar0der/FreedomDesk"
 rust-version = "1.85"
 
 [workspace.dependencies]
+proptest = { version = "1.11", default-features = false, features = ["std"] }
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"

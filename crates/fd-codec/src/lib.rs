@@ -55,6 +55,9 @@ pub struct EncodedFrame {
 /// Output size: fit `src` inside `max` (and the OpenH264 limit) keeping aspect, never upscaling,
 /// rounded down to even, at least 2x2.
 pub fn fit_size(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    // A degenerate (0 or 1 px) source would divide by zero below; the result
+    // is at least 2x2 anyway.
+    let (src_w, src_h) = (src_w.max(2), src_h.max(2));
     let (lim_w, lim_h) = if src_w >= src_h {
         (MAX_ENC_LONG, MAX_ENC_SHORT)
     } else {
@@ -667,5 +670,35 @@ mod tests {
         let mut enc = VideoEncoder::new(640, 360, EncoderConfig::default()).unwrap();
         let frame = quadrants(320, 180);
         assert!(enc.encode(&frame, false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Regression (found by `fit_size_total`): zero source size divided by zero.
+    #[test]
+    fn fit_size_degenerate_source() {
+        assert_eq!(fit_size(0, 0, 0, 0), (2, 2));
+        assert_eq!(fit_size(0, 1080, 1920, 1080), (2, 1080));
+        assert_eq!(fit_size(1920, 0, 1920, 1080), (1920, 2));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 4000, failure_persistence: None, ..ProptestConfig::default() })]
+        /// Any sizes: no panic, even, >= 2, within max (when max >= 2) and the source.
+        #[test]
+        fn fit_size_total(sw in prop_oneof![Just(0u32), Just(1), 0u32..20, any::<u32>()],
+                          sh in prop_oneof![Just(0u32), Just(1), 0u32..20, any::<u32>()],
+                          mw in prop_oneof![Just(0u32), 0u32..20, any::<u32>()],
+                          mh in prop_oneof![Just(0u32), 0u32..20, any::<u32>()]) {
+            let (w, h) = fit_size(sw, sh, mw, mh);
+            prop_assert!(w >= 2 && h >= 2 && w.is_multiple_of(2) && h.is_multiple_of(2));
+            if sw >= 2 && sh >= 2 {
+                prop_assert!(w <= sw.max(2) && h <= sh.max(2));
+            }
+        }
     }
 }

@@ -99,4 +99,46 @@ mod tests {
         let d = format!("{m:?}");
         assert!(!d.contains("sekrit") && d.contains("redacted"), "{d}");
     }
+
+    mod prop {
+        use super::super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("FD_PROP_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(3000),
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn decode_arbitrary_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+                let _ = decode_ctrl_client(&bytes);
+                let _ = decode_ctrl_server(&bytes);
+                let mut p = CTRL_PREFIX.to_vec();
+                p.extend_from_slice(&bytes);
+                let _ = decode_ctrl_client(&p);
+                let _ = decode_ctrl_server(&p);
+            }
+
+            #[test]
+            fn join_roundtrip(host in any::<bool>(), session in "[!-~]{1,64}", token in "[!-~]{8,128}") {
+                let role = if host { Role::Host } else { Role::Viewer };
+                let m = ClientMsg::Join { role, session_id: session.clone(), token: Zeroizing::new(token.clone()) };
+                match decode_ctrl_client(&encode_ctrl(&m).unwrap()).unwrap() {
+                    ClientMsg::Join { role: r, session_id, token: t } => {
+                        prop_assert_eq!(r, role);
+                        prop_assert_eq!(session_id, session);
+                        prop_assert_eq!(t.as_str(), token.as_str());
+                    }
+                }
+            }
+
+            #[test]
+            fn server_msg_roundtrip(kind in 0u8..3, message in ".{0,200}") {
+                let m = match kind { 0 => ServerMsg::WaitPeer, 1 => ServerMsg::Ready, _ => ServerMsg::Error { message: message.clone() } };
+                let d = decode_ctrl_server(&encode_ctrl(&m).unwrap()).unwrap();
+                prop_assert_eq!(format!("{d:?}"), format!("{m:?}"));
+            }
+        }
+    }
 }

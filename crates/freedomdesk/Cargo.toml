@@ -46,4 +46,5 @@ windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
 embed-resource = "2.5"
 
 [dev-dependencies]
+proptest.workspace = true
 openssl = "0.10"

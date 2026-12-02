@@ -544,3 +544,25 @@ mod tests {
         assert_eq!(n, 20);
     }
 }
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 4000, failure_persistence: None, ..ProptestConfig::default() })]
+        /// Viewer-supplied characters, keysyms, coordinates and scroll deltas never panic.
+        #[test]
+        fn viewer_input_total(ch in any::<char>(), ks in any::<u32>(), v in any::<u16>(), size in any::<u32>(), d in any::<i16>(), vert in any::<bool>()) {
+            if let Some(k) = char_to_keysym(ch) {
+                let _ = keysym_to_char(k);
+            }
+            let _ = keysym_to_char(ks);
+            let _ = keysym_allowed_for_binding(ks);
+            let _ = keysym_forbidden(ks);
+            let _ = norm_to_pixel(v, size);
+            let _ = scroll_plan(d, vert);
+        }
+    }
+}

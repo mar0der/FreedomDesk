@@ -10,6 +10,8 @@ mod agent;
 mod agent_loopback;
 #[cfg(test)]
 mod relay_error_matrix;
+#[cfg(test)]
+mod prop_tests;
 mod authorized;
 mod clipboard;
 mod consent;

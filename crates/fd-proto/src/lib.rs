@@ -340,3 +340,6 @@ mod tests {
         assert!(decode::<HostMsg>(&[0xff, 0xff, 0xff]).is_err());
     }
 }
+
+#[cfg(test)]
+mod prop_tests;

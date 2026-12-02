@@ -289,6 +289,27 @@ impl SecureWriter {
         write_frame(&mut self.stream, &cipher[..n])
     }
 
+    /// Tests: the raw socket under the encrypted layer.
+    #[cfg(test)]
+    fn raw_stream_for_tests(&self) -> TcpStream {
+        self.stream.try_clone().unwrap()
+    }
+
+    /// Tests: encrypt one single-chunk message as it would go on the wire
+    /// (`u16 len || ciphertext`) into `out` instead of the socket.
+    #[cfg(test)]
+    fn send_to_vec_for_tests(&mut self, msg: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        assert!(msg.len() <= CHUNK_PAYLOAD);
+        let mut plain = vec![0u8];
+        plain.extend_from_slice(msg);
+        let mut cipher = vec![0u8; MAX_NOISE_MSG];
+        let n = self.transport.write_message(self.nonce, &plain, &mut cipher).map_err(|e| anyhow!("encrypt: {e}"))?;
+        self.nonce += 1;
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+        out.extend_from_slice(&cipher[..n]);
+        Ok(())
+    }
+
     /// Close the underlying socket in both directions (unblocks the reader too).
     pub fn shutdown(&self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
@@ -689,6 +710,79 @@ fn check_private_perms(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    mod prop {
+        use super::*;
+        use proptest::prelude::*;
+        use std::io::Write;
+
+        fn cases(d: u32) -> ProptestConfig {
+            let n = std::env::var("FD_PROP_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+            ProptestConfig { cases: n, failure_persistence: None, ..ProptestConfig::default() }
+        }
+
+        /// Frames as `u16 len || bytes`, the wire format of the channel.
+        fn frames(bytes: &[Vec<u8>]) -> Vec<u8> {
+            let mut out = Vec::new();
+            for b in bytes {
+                out.extend_from_slice(&(b.len() as u16).to_be_bytes());
+                out.extend_from_slice(b);
+            }
+            out
+        }
+
+        proptest! {
+            #![proptest_config(cases(64))]
+
+            /// A responder fed garbage (raw or framed) fails cleanly, never panics.
+            #[test]
+            fn handshake_rejects_garbage(raw in proptest::collection::vec(any::<u8>(), 0..400),
+                                         framed in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..200), 0..4),
+                                         use_frames in any::<bool>()) {
+                let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = l.local_addr().unwrap();
+                let data = if use_frames { frames(&framed) } else { raw };
+                let t = std::thread::spawn(move || {
+                    let mut c = TcpStream::connect(addr).unwrap();
+                    let _ = c.write_all(&data);
+                    let _ = c.shutdown(std::net::Shutdown::Write);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                });
+                let (s, _) = l.accept().unwrap();
+                let id = Identity::generate().unwrap();
+                prop_assert!(accept(s, &id).is_err());
+                t.join().unwrap();
+            }
+
+            /// After a real handshake, garbage or tampered frames are rejected
+            /// (authentication), never panic, and never deliver data.
+            #[test]
+            fn established_session_rejects_garbage(frames_in in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..300), 1..4)) {
+                let (mut h, v, _, _) = pair();
+                // Write raw frames under the encrypted layer (an attacker on the path).
+                let mut raw = v.writer.raw_stream_for_tests();
+                raw.write_all(&frames(&frames_in)).unwrap();
+                raw.shutdown(std::net::Shutdown::Write).unwrap();
+                prop_assert!(h.reader.recv_limited(1 << 20, Some(Instant::now() + std::time::Duration::from_secs(2))).is_err());
+                drop(v.reader);
+            }
+
+            /// A genuine message with one bit flipped is rejected.
+            #[test]
+            fn tampered_ciphertext_rejected(msg in proptest::collection::vec(any::<u8>(), 1..500), pos in any::<usize>(), bit in 0u8..8) {
+                let (mut h, mut v, _, _) = pair();
+                let mut sniff = Vec::new();
+                v.writer.send_to_vec_for_tests(&msg, &mut sniff).unwrap();
+                let n = sniff.len();
+                prop_assume!(n > 2);
+                let i = 2 + pos % (n - 2);
+                sniff[i] ^= 1 << bit;
+                let mut raw = v.writer.raw_stream_for_tests();
+                raw.write_all(&sniff).unwrap();
+                prop_assert!(h.reader.recv_limited(1 << 20, Some(Instant::now() + std::time::Duration::from_secs(2))).is_err());
+            }
+        }
+    }
 
     #[cfg(unix)]
     #[test]

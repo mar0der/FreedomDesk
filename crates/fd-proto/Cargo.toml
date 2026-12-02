@@ -9,3 +9,6 @@ license.workspace = true
 serde.workspace = true
 postcard.workspace = true
 anyhow.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
