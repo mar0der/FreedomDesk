@@ -670,7 +670,11 @@ fn check_private_perms(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn check_private_perms(_path: &Path) -> Result<()> {
+fn check_private_perms(path: &Path) -> Result<()> {
+    // Older builds wrote the key with the inherited %APPDATA% ACL: tighten it.
+    if let Err(e) = restrict_to_owner(path) {
+        log::warn!("{e:#}");
+    }
     Ok(())
 }
 

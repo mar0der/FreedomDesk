@@ -95,6 +95,12 @@ fn load_tokens(dir: &std::path::Path) -> Result<Vec<(String, String)>> {
 
 /// The saved token for this `relay://…` address, if any.
 pub fn saved_token(dir: &std::path::Path, address: &str) -> Option<String> {
+    #[cfg(windows)]
+    if tokens_path(dir).exists() {
+        if let Err(e) = fd_crypto::restrict_to_owner(&tokens_path(dir)) {
+            log::warn!("{e:#}");
+        }
+    }
     load_tokens(dir).ok()?.into_iter().find(|(a, _)| a == address).map(|(_, t)| t)
 }
 
