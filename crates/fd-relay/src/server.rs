@@ -1,340 +1,642 @@
 //! Relay server: TCP and WebSocket (HTTP upgrade) on one listener.
+//!
+//! Security model: the relay authenticates *who may join a session* (pairing
+//! tokens) and then splices opaque bytes. Session content is Noise-encrypted
+//! end to end between host and viewer; the relay never holds device keys.
+//!
+//! Hardening (see [`Limits`]):
+//! - handshake timeout and a small control-frame cap before auth;
+//! - WebSocket message/frame size cap;
+//! - global and per-IP connection caps (loopback peers, i.e. an nginx
+//!   front end, are exempt from the per-IP cap — nginx enforces it there);
+//! - per session at most one waiting host and one waiting viewer (a newer
+//!   registration replaces the older one) and one active pair (a newly
+//!   formed pair closes the old one);
+//! - waiting peers get a keepalive and expire after `max_wait`;
+//! - spliced sessions close after `idle_timeout` without traffic and after
+//!   `max_session` in total;
+//! - tokens and raw client input are never logged.
 
-use crate::pairing::PairingTable;
+use crate::pairing::{valid_session_id, PairingTable};
 use anyhow::{bail, Context, Result};
 use fd_relay_proto::{decode_ctrl_client, encode_ctrl, ClientMsg, Role, ServerMsg};
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
-use tokio_tungstenite::{accept_async, tungstenite::Message, WebSocketStream};
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{accept_async_with_config, tungstenite::Message, WebSocketStream};
 
-type TcpTunnel = Arc<Mutex<Option<TcpStream>>>;
+/// Resource limits. `Default` is sized for a small personal relay.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// From TCP accept until a valid Join (incl. the WebSocket upgrade).
+    pub handshake_timeout: Duration,
+    /// Max control frame (Join) size in bytes.
+    pub max_ctrl: usize,
+    /// Max WebSocket message / frame size after pairing.
+    pub max_ws_message: usize,
+    /// Total concurrent connections.
+    pub max_conns: usize,
+    /// Concurrent connections per source IP.
+    pub max_conns_per_ip: usize,
+    /// Loopback peers (an nginx front end) skip the per-IP cap.
+    pub exempt_loopback: bool,
+    /// Keepalive (WaitPeer / ping) interval while waiting for the peer.
+    pub keepalive: Duration,
+    /// A waiting peer is told to reconnect after this long.
+    pub max_wait: Duration,
+    /// A spliced session with no bytes either way for this long is closed.
+    pub idle_timeout: Duration,
+    /// Hard cap on a spliced session's lifetime (`Duration::ZERO` = none).
+    pub max_session: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            handshake_timeout: Duration::from_secs(10),
+            max_ctrl: 1024,
+            max_ws_message: 256 * 1024,
+            max_conns: 256,
+            max_conns_per_ip: 16,
+            exempt_loopback: true,
+            keepalive: Duration::from_secs(25),
+            max_wait: Duration::from_secs(3600),
+            idle_timeout: Duration::from_secs(15 * 60),
+            max_session: Duration::from_secs(12 * 3600),
+        }
+    }
+}
+
+/// Command-line overrides for [`Limits`] (shared by `fd-relay` and `freedomdesk relay`).
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct LimitArgs {
+    /// Max concurrent connections in total [default: 256].
+    #[arg(long, value_name = "N")]
+    pub max_conns: Option<usize>,
+    /// Max concurrent connections per source IP (loopback/nginx exempt) [default: 16].
+    #[arg(long, value_name = "N")]
+    pub max_conns_per_ip: Option<usize>,
+    /// Seconds a peer may wait for its partner before it must reconnect [default: 3600].
+    #[arg(long, value_name = "SECS")]
+    pub max_wait_secs: Option<u64>,
+    /// Close a session after this many seconds without traffic [default: 900].
+    #[arg(long, value_name = "SECS")]
+    pub idle_timeout_secs: Option<u64>,
+    /// Hard cap on a session's length in seconds, 0 = none [default: 43200].
+    #[arg(long, value_name = "SECS")]
+    pub max_session_secs: Option<u64>,
+}
+
+impl LimitArgs {
+    pub fn to_limits(&self) -> Limits {
+        let mut l = Limits::default();
+        if let Some(n) = self.max_conns {
+            l.max_conns = n.max(1);
+        }
+        if let Some(n) = self.max_conns_per_ip {
+            l.max_conns_per_ip = n.max(1);
+        }
+        if let Some(s) = self.max_wait_secs {
+            l.max_wait = Duration::from_secs(s.max(10));
+        }
+        if let Some(s) = self.idle_timeout_secs {
+            l.idle_timeout = Duration::from_secs(s.max(10));
+        }
+        if let Some(s) = self.max_session_secs {
+            l.max_session = Duration::from_secs(s);
+        }
+        l
+    }
+}
+
+pub const ERR_AUTH: &str = "invalid session or token";
+pub const ERR_EXPIRED: &str = "waited too long for the other side; reconnect";
+pub const ERR_REPLACED: &str = "replaced by a newer connection for this session";
+pub const ERR_BUSY: &str = "relay busy";
 
 #[derive(Clone)]
 pub struct RelayServer {
     pairing: Arc<PairingTable>,
     listen: SocketAddr,
+    limits: Limits,
+}
+
+/// Shared state across connections.
+struct State {
+    pairing: Arc<PairingTable>,
+    limits: Limits,
+    conns: Arc<Semaphore>,
+    per_ip: Mutex<HashMap<IpAddr, usize>>,
+    sessions: Mutex<HashMap<String, SessionSlots>>,
+    next_id: AtomicU64,
+}
+
+#[derive(Default)]
+struct SessionSlots {
+    host: Option<Waiter>,
+    viewer: Option<Waiter>,
+    /// Id + cancel handle of the active spliced pair.
+    active: Option<(u64, oneshot::Sender<()>)>,
+}
+
+impl SessionSlots {
+    fn slot(&mut self, role: Role) -> &mut Option<Waiter> {
+        match role {
+            Role::Host => &mut self.host,
+            Role::Viewer => &mut self.viewer,
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.host.is_none() && self.viewer.is_none() && self.active.is_none()
+    }
+}
+
+/// A registered peer waiting for its partner.
+struct Waiter {
+    id: u64,
+    /// The partner is handed over here; dropping it tells the waiter it was replaced.
+    tx: oneshot::Sender<Handoff>,
+}
+
+enum Handoff {
+    Partner(Peer, u64, oneshot::Receiver<()>),
 }
 
 impl RelayServer {
     pub fn new(listen: SocketAddr, pairing: Arc<PairingTable>) -> Self {
-        Self { pairing, listen }
+        Self { pairing, listen, limits: Limits::default() }
+    }
+
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
     }
 
     pub async fn run(self) -> Result<()> {
         let listener = TcpListener::bind(self.listen)
             .await
             .with_context(|| format!("bind {}", self.listen))?;
-        log::info!("fd-relay listening on {}", self.listen);
-        let tcp_waits: Arc<Mutex<HashMap<String, (Option<TcpTunnel>, Option<TcpTunnel>)>>> = Arc::default();
-        let ws_waits: Arc<Mutex<HashMap<String, (Option<WsSlot>, Option<WsSlot>)>>> = Arc::default();
+        self.serve(listener).await
+    }
+
+    /// Serve on an already bound listener (tests bind port 0).
+    pub async fn serve(self, listener: TcpListener) -> Result<()> {
+        log::info!("fd-relay listening on {} ({:?})", listener.local_addr()?, self.limits);
+        let state = Arc::new(State {
+            pairing: self.pairing,
+            conns: Arc::new(Semaphore::new(self.limits.max_conns)),
+            limits: self.limits,
+            per_ip: Mutex::default(),
+            sessions: Mutex::default(),
+            next_id: AtomicU64::new(1),
+        });
         loop {
-            let (stream, peer) = listener.accept().await?;
-            let pairing = self.pairing.clone();
-            let tcp_waits = tcp_waits.clone();
-            let ws_waits = ws_waits.clone();
+            let (stream, peer) = match listener.accept().await {
+                Ok(x) => x,
+                Err(e) => {
+                    // EMFILE etc.: back off instead of spinning or exiting.
+                    log::warn!("accept: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let Some(guard) = ConnGuard::acquire(&state, peer.ip()) else {
+                log::debug!("connection limit: dropping {peer}");
+                drop(stream);
+                continue;
+            };
+            let _ = stream.set_nodelay(true);
+            let state = state.clone();
             tokio::spawn(async move {
-                if let Err(e) = handle_incoming(stream, peer, pairing, tcp_waits, ws_waits).await {
-                    log::warn!("relay peer {peer}: {e:#}");
+                let _guard = guard;
+                if let Err(e) = handle_incoming(stream, peer, state).await {
+                    log::info!("relay peer {peer}: {e:#}");
                 }
             });
         }
     }
 }
 
-async fn handle_incoming(
-    stream: TcpStream,
-    peer: SocketAddr,
-    pairing: Arc<PairingTable>,
-    tcp_waits: Arc<Mutex<HashMap<String, (Option<TcpTunnel>, Option<TcpTunnel>)>>>,
-    ws_waits: Arc<Mutex<HashMap<String, (Option<WsSlot>, Option<WsSlot>)>>>,
-) -> Result<()> {
-    let mut head = [0u8; 8];
-    let n = stream.peek(&mut head).await.unwrap_or(0);
-    if n >= 3 && &head[..3] == b"GET" {
-        return handle_ws(stream, peer, pairing, ws_waits).await;
-    }
-    handle_tcp(stream, peer, pairing, tcp_waits).await
+/// Holds one global and one per-IP connection slot.
+struct ConnGuard {
+    _permit: OwnedSemaphorePermit,
+    ip: Option<IpAddr>,
+    state: Arc<State>,
 }
 
-async fn handle_tcp(
-    mut stream: TcpStream,
-    peer: SocketAddr,
-    pairing: Arc<PairingTable>,
-    waits: Arc<Mutex<HashMap<String, (Option<TcpTunnel>, Option<TcpTunnel>)>>>,
-) -> Result<()> {
-    let ctrl = read_tcp_ctrl(&mut stream).await?;
-    let (role, session_id, token) = match decode_ctrl_client(&ctrl)? {
-        ClientMsg::Join { role, session_id, token } => (role, session_id, token),
-    };
-    if !pairing.check(&session_id, role, &token) {
-        send_tcp_ctrl(&mut stream, &ServerMsg::Error { message: "invalid session or token".into() }).await?;
-        bail!("auth failed for {session_id} ({role:?}) from {peer}");
-    }
-    let tunnel: TcpTunnel = Arc::new(Mutex::new(Some(stream)));
-    try_pair_tcp(role, &session_id, tunnel, waits).await
-}
-
-struct WsSlot {
-    write: Arc<Mutex<futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>>>,
-    read: Arc<Mutex<futures_util::stream::SplitStream<WebSocketStream<TcpStream>>>>,
-}
-
-async fn handle_ws(
-    stream: TcpStream,
-    peer: SocketAddr,
-    pairing: Arc<PairingTable>,
-    waits: Arc<Mutex<HashMap<String, (Option<WsSlot>, Option<WsSlot>)>>>,
-) -> Result<()> {
-    let ws = accept_async(stream).await.context("ws handshake")?;
-    let (write, read) = ws.split();
-    let write = Arc::new(Mutex::new(write));
-    let read = Arc::new(Mutex::new(read));
-    let first = {
-        let mut r = read.lock().await;
-        r.next()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("ws closed before join"))??
-    };
-    let data = match first {
-        Message::Binary(d) => d.to_vec(),
-        Message::Text(t) => t.as_bytes().to_vec(),
-        _ => bail!("expected binary join"),
-    };
-    let (role, session_id, token) = match decode_ctrl_client(&data)? {
-        ClientMsg::Join { role, session_id, token } => (role, session_id, token),
-    };
-    if !pairing.check(&session_id, role, &token) {
-        let err = encode_ctrl(&ServerMsg::Error { message: "invalid session or token".into() })?;
-        let mut w = write.lock().await;
-        w.send(Message::Binary(err.into())).await?;
-        w.flush().await?;
-        bail!("auth failed ws {session_id} from {peer}");
-    }
-    let slot = WsSlot { write, read };
-    try_pair_ws(role, &session_id, slot, waits).await
-}
-
-async fn try_pair_tcp(
-    role: Role,
-    session_id: &str,
-    tunnel: TcpTunnel,
-    waits: Arc<Mutex<HashMap<String, (Option<TcpTunnel>, Option<TcpTunnel>)>>>,
-) -> Result<()> {
-    let mut guard = waits.lock().await;
-    let entry = guard.entry(session_id.to_string()).or_default();
-    match role {
-        Role::Host => entry.0 = Some(tunnel.clone()),
-        Role::Viewer => entry.1 = Some(tunnel.clone()),
-    }
-    let (h, v) = (entry.0.clone(), entry.1.clone());
-    if let (Some(host), Some(viewer)) = (h, v) {
-        guard.remove(session_id);
-        drop(guard);
-        notify_tcp_ready(&host).await?;
-        notify_tcp_ready(&viewer).await?;
-        splice_tcp(host, viewer).await?;
-    } else {
-        notify_tcp_wait(&tunnel).await?;
-    }
-    Ok(())
-}
-
-async fn try_pair_ws(
-    role: Role,
-    session_id: &str,
-    slot: WsSlot,
-    waits: Arc<Mutex<HashMap<String, (Option<WsSlot>, Option<WsSlot>)>>>,
-) -> Result<()> {
-    let mut guard = waits.lock().await;
-    let entry = guard.entry(session_id.to_string()).or_default();
-    match role {
-        Role::Host => entry.0 = Some(slot),
-        Role::Viewer => entry.1 = Some(slot),
-    }
-    if entry.0.is_some() && entry.1.is_some() {
-        let host = entry.0.take().unwrap();
-        let viewer = entry.1.take().unwrap();
-        guard.remove(session_id);
-        drop(guard);
-        send_ws(&host.write, &ServerMsg::Ready).await?;
-        send_ws(&viewer.write, &ServerMsg::Ready).await?;
-        tokio::spawn(splice_ws(host, viewer));
-    } else {
-        let w = match role {
-            Role::Host => entry.0.as_ref(),
-            Role::Viewer => entry.1.as_ref(),
+impl ConnGuard {
+    fn acquire(state: &Arc<State>, ip: IpAddr) -> Option<ConnGuard> {
+        let permit = state.conns.clone().try_acquire_owned().ok()?;
+        let ip = if ip.is_loopback() && state.limits.exempt_loopback {
+            None
+        } else {
+            let mut m = state.per_ip.lock().unwrap();
+            let n = m.entry(ip).or_insert(0);
+            if *n >= state.limits.max_conns_per_ip {
+                return None;
+            }
+            *n += 1;
+            Some(ip)
         };
-        if let Some(s) = w {
-            send_ws(&s.write, &ServerMsg::WaitPeer).await?;
+        Some(ConnGuard { _permit: permit, ip, state: state.clone() })
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        if let Some(ip) = self.ip {
+            let mut m = self.state.per_ip.lock().unwrap();
+            if let Some(n) = m.get_mut(&ip) {
+                *n -= 1;
+                if *n == 0 {
+                    m.remove(&ip);
+                }
+            }
         }
+    }
+}
+
+// ------------------------------------------------------------ peers
+
+/// One authenticated client connection, TCP or WebSocket.
+enum Peer {
+    Tcp(TcpStream),
+    Ws(Box<WebSocketStream<TcpStream>>),
+}
+
+impl Peer {
+    async fn send(&mut self, msg: &ServerMsg) -> Result<()> {
+        let payload = encode_ctrl(msg)?;
+        match self {
+            Peer::Tcp(s) => {
+                let len = u32::try_from(payload.len())?;
+                s.write_all(&len.to_be_bytes()).await?;
+                s.write_all(&payload).await?;
+                s.flush().await?;
+            }
+            Peer::Ws(ws) => {
+                ws.send(Message::Binary(payload.into())).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// While waiting, the client must not send anything. Resolves when the
+    /// peer closes or misbehaves (cancel-safe).
+    async fn closed_while_waiting(&mut self) -> &'static str {
+        match self {
+            Peer::Tcp(s) => {
+                let mut b = [0u8; 1];
+                match s.read(&mut b).await {
+                    Ok(0) | Err(_) => "closed",
+                    Ok(_) => "sent data before the session was ready",
+                }
+            }
+            Peer::Ws(ws) => loop {
+                match ws.next().await {
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break "closed",
+                    Some(Ok(_)) => break "sent data before the session was ready",
+                }
+            },
+        }
+    }
+
+    fn split(self) -> (PeerRead, PeerWrite) {
+        match self {
+            Peer::Tcp(s) => {
+                let (r, w) = s.into_split();
+                (PeerRead::Tcp(r), PeerWrite::Tcp(w))
+            }
+            Peer::Ws(ws) => {
+                let (w, r) = (*ws).split();
+                (PeerRead::Ws(r), PeerWrite::Ws(w))
+            }
+        }
+    }
+}
+
+enum PeerRead {
+    Tcp(OwnedReadHalf),
+    Ws(SplitStream<WebSocketStream<TcpStream>>),
+}
+
+enum PeerWrite {
+    Tcp(OwnedWriteHalf),
+    Ws(SplitSink<WebSocketStream<TcpStream>, Message>),
+}
+
+impl PeerRead {
+    /// Next chunk of opaque bytes; None at end of stream.
+    async fn next_chunk(&mut self, buf: &mut [u8]) -> Option<Vec<u8>> {
+        match self {
+            PeerRead::Tcp(r) => match r.read(buf).await {
+                Ok(0) | Err(_) => None,
+                Ok(n) => Some(buf[..n].to_vec()),
+            },
+            PeerRead::Ws(r) => loop {
+                match r.next().await? {
+                    Ok(Message::Binary(d)) => break Some(d.to_vec()),
+                    Ok(Message::Text(t)) => break Some(t.as_bytes().to_vec()),
+                    // Pings are answered by tungstenite itself.
+                    Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => continue,
+                    Ok(Message::Close(_)) | Err(_) => break None,
+                }
+            },
+        }
+    }
+}
+
+impl PeerWrite {
+    async fn write_chunk(&mut self, data: Vec<u8>) -> Result<()> {
+        match self {
+            PeerWrite::Tcp(w) => w.write_all(&data).await?,
+            PeerWrite::Ws(w) => w.send(Message::Binary(data.into())).await?,
+        }
+        Ok(())
+    }
+
+    async fn close(&mut self) {
+        match self {
+            PeerWrite::Tcp(w) => {
+                let _ = w.shutdown().await;
+            }
+            PeerWrite::Ws(w) => {
+                let _ = w.close().await;
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ handshake
+
+async fn handle_incoming(stream: TcpStream, peer: SocketAddr, state: Arc<State>) -> Result<()> {
+    let hs = state.limits.handshake_timeout;
+    let (p, role, session) = match tokio::time::timeout(hs, handshake(stream, &state)).await {
+        Ok(r) => r?,
+        Err(_) => bail!("handshake timed out"),
+    };
+    log::info!("{peer}: {role:?} joined session {session}");
+    if let Err(e) = pair(p, role, &session, &state).await {
+        log::info!("{peer}: session {session} ({role:?}): {e:#}");
     }
     Ok(())
 }
 
-async fn send_ws(
-    write: &Arc<Mutex<futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>>>,
-    msg: &ServerMsg,
+/// Read and authenticate the Join. Returns the peer, its role and session id.
+async fn handshake(mut stream: TcpStream, state: &State) -> Result<(Peer, Role, String)> {
+    let mut head = [0u8; 3];
+    let n = stream.peek(&mut head).await?;
+    let (mut peer, ctrl) = if n >= 3 && &head[..3] == b"GET" {
+        let cfg = WebSocketConfig::default()
+            .max_message_size(Some(state.limits.max_ws_message))
+            .max_frame_size(Some(state.limits.max_ws_message));
+        let mut ws = accept_async_with_config(stream, Some(cfg)).await.context("ws handshake")?;
+        let ctrl = loop {
+            match ws.next().await {
+                Some(Ok(Message::Binary(d))) => break d.to_vec(),
+                Some(Ok(Message::Text(t))) => break t.as_bytes().to_vec(),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(_)) | None => bail!("ws closed before join"),
+                Some(Err(e)) => bail!("ws read: {e}"),
+            }
+        };
+        if ctrl.len() > state.limits.max_ctrl {
+            bail!("control frame too large");
+        }
+        (Peer::Ws(Box::new(ws)), ctrl)
+    } else {
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).await?;
+        let len = u32::from_be_bytes(len_buf) as usize;
+        if len > state.limits.max_ctrl {
+            bail!("control frame too large");
+        }
+        let mut buf = vec![0u8; len];
+        stream.read_exact(&mut buf).await?;
+        (Peer::Tcp(stream), buf)
+    };
+    let (role, session_id, token) = match decode_ctrl_client(&ctrl) {
+        Ok(ClientMsg::Join { role, session_id, token }) => (role, session_id, token),
+        Err(_) => bail!("malformed join"),
+    };
+    if !valid_session_id(&session_id) || !state.pairing.check(&session_id, role, &token) {
+        let _ = peer.send(&ServerMsg::Error { message: ERR_AUTH.into() }).await;
+        // Do not echo client input into logs beyond a validated id.
+        let shown = if valid_session_id(&session_id) { session_id.as_str() } else { "<invalid id>" };
+        bail!("auth failed ({role:?}, session {shown})");
+    }
+    Ok((peer, role, session_id))
+}
+
+// ------------------------------------------------------------ pairing
+
+async fn pair(mut me: Peer, role: Role, session: &str, state: &Arc<State>) -> Result<()> {
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let other = match role {
+        Role::Host => Role::Viewer,
+        Role::Viewer => Role::Host,
+    };
+    // Take a waiting partner and claim the session's active pair in one step,
+    // so concurrent pairings resolve in a single order (newest wins).
+    let claimed = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let slots = sessions.entry(session.to_string()).or_default();
+        slots.slot(other).take().map(|w| {
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+            let old = slots.active.replace((id, cancel_tx));
+            (w, cancel_rx, old)
+        })
+    };
+
+    // Partner already waiting: tell our client, then hand ourselves over;
+    // the waiter's task runs the splice.
+    if let Some((w, cancel_rx, old)) = claimed {
+        if let Some((_, c)) = old {
+            let _ = c.send(()); // the older pair is closed
+        }
+        if let Err(e) = me.send(&ServerMsg::Ready).await {
+            clear_active(state, session, id);
+            restore_waiter(state, session, other, w);
+            return Err(e);
+        }
+        if w.tx.send(Handoff::Partner(me, id, cancel_rx)).is_err() {
+            clear_active(state, session, id);
+            bail!("partner left during handoff");
+        }
+        return Ok(());
+    }
+
+    // No partner yet: register; a newer registration of the same role wins.
+    let (tx, rx) = oneshot::channel();
+    let replaced = {
+        let mut sessions = state.sessions.lock().unwrap();
+        sessions.entry(session.to_string()).or_default().slot(role).replace(Waiter { id, tx })
+    };
+    if replaced.is_some() {
+        log::info!("session {session}: a newer {role:?} replaced the waiting one");
+    }
+    drop(replaced); // its task sees the channel close and tells its client
+    wait_on(me, rx, role, session, state, id).await
+}
+
+/// Put a waiter back if its slot is still free (otherwise a newer one won).
+fn restore_waiter(state: &State, session: &str, role: Role, w: Waiter) {
+    let mut sessions = state.sessions.lock().unwrap();
+    let slot = sessions.entry(session.to_string()).or_default().slot(role);
+    if slot.is_none() {
+        *slot = Some(w);
+    }
+}
+
+async fn wait_on(
+    mut me: Peer,
+    mut rx: oneshot::Receiver<Handoff>,
+    role: Role,
+    session: &str,
+    state: &Arc<State>,
+    id: u64,
 ) -> Result<()> {
-    let payload = encode_ctrl(msg)?;
-    let mut w = write.lock().await;
-    w.send(Message::Binary(payload.into())).await?;
-    w.flush().await?;
-    Ok(())
-}
-
-async fn notify_tcp_wait(tunnel: &TcpTunnel) -> Result<()> {
-    let mut guard = tunnel.lock().await;
-    if let Some(stream) = guard.as_mut() {
-        send_tcp_ctrl(stream, &ServerMsg::WaitPeer).await?;
-    }
-    Ok(())
-}
-
-async fn notify_tcp_ready(tunnel: &TcpTunnel) -> Result<()> {
-    let mut guard = tunnel.lock().await;
-    if let Some(stream) = guard.as_mut() {
-        send_tcp_ctrl(stream, &ServerMsg::Ready).await?;
-    }
-    Ok(())
-}
-
-async fn splice_tcp(host: TcpTunnel, viewer: TcpTunnel) -> Result<()> {
-    let h = host.lock().await.take().context("host tunnel gone")?;
-    let v = viewer.lock().await.take().context("viewer tunnel gone")?;
-    let (mut hr, mut hw) = h.into_split();
-    let (mut vr, mut vw) = v.into_split();
-    let t1 = tokio::spawn(async move {
-        let _ = tokio::io::copy(&mut hr, &mut vw).await;
-        let _ = vw.shutdown().await;
-    });
-    let t2 = tokio::spawn(async move {
-        let _ = tokio::io::copy(&mut vr, &mut hw).await;
-        let _ = hw.shutdown().await;
-    });
-    let _ = tokio::join!(t1, t2);
-    Ok(())
-}
-
-async fn splice_ws(a: WsSlot, b: WsSlot) {
-    let ar = a.read.clone();
-    let bw = b.write.clone();
-    let br = b.read.clone();
-    let aw = a.write.clone();
-    let t1 = tokio::spawn(async move {
-        loop {
-            let msg = { ar.lock().await.next().await };
-            match msg {
-                Some(Ok(Message::Binary(d))) => {
-                    let mut w = bw.lock().await;
-                    if w.send(Message::Binary(d)).await.is_err() || w.flush().await.is_err() {
-                        break;
+    let l = &state.limits;
+    let deadline = tokio::time::Instant::now() + l.max_wait;
+    me.send(&ServerMsg::WaitPeer).await?;
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + l.keepalive, l.keepalive);
+    loop {
+        tokio::select! {
+            h = &mut rx => {
+                return match h {
+                    Ok(Handoff::Partner(partner, pair_id, cancel)) => {
+                        // Slot already cleared by the partner.
+                        if me.send(&ServerMsg::Ready).await.is_err() {
+                            clear_active(state, session, pair_id);
+                            bail!("waiting peer gone at pairing");
+                        }
+                        let (host, viewer) = match role {
+                            Role::Host => (me, partner),
+                            Role::Viewer => (partner, me),
+                        };
+                        let why = splice(host, viewer, cancel, l).await;
+                        clear_active(state, session, pair_id);
+                        log::info!("session {session}: ended ({why})");
+                        Ok(())
                     }
-                }
-                Some(Ok(Message::Text(d))) => {
-                    let mut w = bw.lock().await;
-                    if w.send(Message::Binary(d.as_bytes().to_vec().into())).await.is_err() || w.flush().await.is_err() {
-                        break;
+                    Err(_) => {
+                        let _ = me.send(&ServerMsg::Error { message: ERR_REPLACED.into() }).await;
+                        bail!("replaced");
                     }
+                };
+            }
+            _ = tick.tick() => {
+                if me.send(&ServerMsg::WaitPeer).await.is_err() {
+                    clear_waiter(state, session, role, id);
+                    bail!("keepalive failed");
                 }
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                Some(Ok(Message::Ping(p))) => {
-                    let mut w = bw.lock().await;
-                    let _ = w.send(Message::Pong(p)).await;
-                    let _ = w.flush().await;
-                }
-                _ => {}
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                clear_waiter(state, session, role, id);
+                let _ = me.send(&ServerMsg::Error { message: ERR_EXPIRED.into() }).await;
+                bail!("wait expired");
+            }
+            why = me.closed_while_waiting() => {
+                clear_waiter(state, session, role, id);
+                bail!("{why}");
             }
         }
-    });
-    let t2 = tokio::spawn(async move {
-        loop {
-            let msg = { br.lock().await.next().await };
-            match msg {
-                Some(Ok(Message::Binary(d))) => {
-                    let mut w = aw.lock().await;
-                    if w.send(Message::Binary(d)).await.is_err() || w.flush().await.is_err() {
-                        break;
-                    }
-                }
-                Some(Ok(Message::Text(d))) => {
-                    let mut w = aw.lock().await;
-                    if w.send(Message::Binary(d.as_bytes().to_vec().into())).await.is_err() || w.flush().await.is_err() {
-                        break;
-                    }
-                }
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                Some(Ok(Message::Ping(p))) => {
-                    let mut w = aw.lock().await;
-                    let _ = w.send(Message::Pong(p)).await;
-                    let _ = w.flush().await;
-                }
-                _ => {}
+    }
+}
+
+fn clear_waiter(state: &State, session: &str, role: Role, id: u64) {
+    let mut sessions = state.sessions.lock().unwrap();
+    if let Some(slots) = sessions.get_mut(session) {
+        if slots.slot(role).as_ref().is_some_and(|w| w.id == id) {
+            *slots.slot(role) = None;
+        }
+        if slots.is_empty() {
+            sessions.remove(session);
+        }
+    }
+}
+
+fn clear_active(state: &State, session: &str, id: u64) {
+    let mut sessions = state.sessions.lock().unwrap();
+    if let Some(slots) = sessions.get_mut(session) {
+        if slots.active.as_ref().is_some_and(|(a, _)| *a == id) {
+            slots.active = None;
+        }
+        if slots.is_empty() {
+            sessions.remove(session);
+        }
+    }
+}
+
+// ------------------------------------------------------------ splice
+
+/// Forward opaque bytes both ways until one side ends, the session is idle
+/// too long, exceeds its lifetime, or is replaced. Returns the reason.
+async fn splice(host: Peer, viewer: Peer, mut cancel: oneshot::Receiver<()>, l: &Limits) -> &'static str {
+    let start = Instant::now();
+    let last = Arc::new(AtomicU64::new(0)); // ms since start of the last chunk
+    let (hr, hw) = host.split();
+    let (vr, vw) = viewer.split();
+    let pump = |mut r: PeerRead, mut w: PeerWrite, last: Arc<AtomicU64>| async move {
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut open = true;
+        while let Some(chunk) = r.next_chunk(&mut buf).await {
+            last.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+            // If the far side is gone keep draining: dropping a socket with
+            // unread input sends a RST, which can destroy data in flight.
+            if open && w.write_chunk(chunk).await.is_err() {
+                open = false;
             }
         }
-    });
-    let _ = tokio::join!(t1, t2);
-}
-
-async fn read_tcp_ctrl(stream: &mut TcpStream) -> Result<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    stream.read_exact(&mut len_buf).await?;
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len > 64 * 1024 {
-        bail!("control frame too large");
+        w.close().await;
+    };
+    // Half-close: when one direction ends, its far side is closed, and the
+    // other direction gets a short grace period to finish.
+    let a = pump(hr, vw, last.clone());
+    let b = pump(vr, hw, last.clone());
+    tokio::pin!(a, b);
+    let check = (l.idle_timeout / 4).clamp(Duration::from_millis(50), Duration::from_secs(5));
+    let mut tick = tokio::time::interval(check);
+    let lifetime = async {
+        if l.max_session.is_zero() {
+            std::future::pending::<()>().await
+        } else {
+            tokio::time::sleep(l.max_session).await
+        }
+    };
+    tokio::pin!(lifetime);
+    let grace = |f| async move { let _ = tokio::time::timeout(Duration::from_secs(5), f).await; };
+    loop {
+        tokio::select! {
+            _ = &mut a => {
+                grace(b).await;
+                return "host side closed";
+            }
+            _ = &mut b => {
+                grace(a).await;
+                return "viewer side closed";
+            }
+            _ = &mut cancel => return "replaced by a newer pair",
+            _ = &mut lifetime => return "max session time reached",
+            _ = tick.tick() => {
+                let idle = start.elapsed().saturating_sub(Duration::from_millis(last.load(Ordering::Relaxed)));
+                if idle >= l.idle_timeout {
+                    return "idle timeout";
+                }
+            }
+        }
     }
-    let mut buf = vec![0u8; len];
-    stream.read_exact(&mut buf).await?;
-    Ok(buf)
-}
-
-async fn send_tcp_ctrl(stream: &mut TcpStream, msg: &ServerMsg) -> Result<()> {
-    let payload = encode_ctrl(msg)?;
-    let len = u32::try_from(payload.len())?;
-    stream.write_all(&len.to_be_bytes()).await?;
-    stream.write_all(&payload).await?;
-    stream.flush().await?;
-    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::client::dial_relay;
-    use fd_relay_proto::Role;
-    use std::io::{Read, Write};
-    use std::thread;
-    use std::time::Duration;
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn tcp_splice_smoke() {
-        let pairing = Arc::new(PairingTable::new());
-        pairing.insert("test", "htok12345", "vtok12345").unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        let server = RelayServer::new(addr, pairing.clone());
-        let h = tokio::spawn(server.run());
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        let rt = format!("tcp://{addr}");
-
-        let host_h = thread::spawn({
-            let rt = rt.clone();
-            move || dial_relay(&rt, Role::Host, "test", "htok12345")
-        });
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let mut viewer = dial_relay(&rt, Role::Viewer, "test", "vtok12345").unwrap();
-        let mut host_sock = host_h.join().unwrap().unwrap();
-        host_sock.write_all(b"ping").unwrap();
-        host_sock.flush().unwrap();
-        let mut buf = [0u8; 4];
-        viewer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        viewer.read_exact(&mut buf).unwrap();
-        assert_eq!(&buf, b"ping");
-        h.abort();
-    }
-}
+mod tests;

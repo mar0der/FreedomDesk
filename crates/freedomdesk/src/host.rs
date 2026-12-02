@@ -164,11 +164,35 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
             token,
         };
         println!("Registering with relay {relay_url} (session {session}) …");
+        let mut failures = 0u32;
         loop {
             if shared.shutting_down.load(Ordering::SeqCst) {
                 break;
             }
-            let stream = crate::relay::dial(fd_relay_proto::Role::Host, &relay)?;
+            // The relay may expire or replace a waiting registration, restart,
+            // or be unreachable for a while: re-register with backoff.
+            let stream = match crate::relay::dial(fd_relay_proto::Role::Host, &relay) {
+                Ok(s) => {
+                    failures = 0;
+                    s
+                }
+                Err(e) if once => return Err(e),
+                // Normal: the relay recycles idle registrations (max wait).
+                Err(e) if format!("{e:#}").contains("waited too long") => {
+                    log::info!("relay registration expired; re-registering");
+                    continue;
+                }
+                Err(e) => {
+                    failures += 1;
+                    let wait = relay_retry_delay(failures);
+                    log::warn!("relay: {e:#} — retrying in {}s", wait.as_secs());
+                    let until = std::time::Instant::now() + wait;
+                    while std::time::Instant::now() < until && !shared.shutting_down.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    continue;
+                }
+            };
             println!("Relay paired — waiting for secure viewer");
             if let Err(e) = handle(&shared, stream) {
                 log::warn!("relay session: {e:#}");
@@ -362,6 +386,12 @@ struct Counters {
     input_ignored: AtomicU64,
     views: AtomicU64,
     keyframe_requests: AtomicU64,
+}
+
+/// Backoff between relay re-registrations: 1, 2, 4 … capped at 60 s.
+/// The first retry after a clean expiry (failures == 1) is immediate-ish.
+fn relay_retry_delay(failures: u32) -> Duration {
+    Duration::from_secs((1u64 << failures.saturating_sub(1).min(6)).min(60))
 }
 
 /// Quality ladder for slow / relayed links: (bitrate factor, output size factor).
@@ -1047,6 +1077,14 @@ pub fn hostname() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relay_retry_backoff() {
+        use std::time::Duration;
+        let d: Vec<u64> = (1..=9).map(|f| super::relay_retry_delay(f).as_secs()).collect();
+        assert_eq!(d, vec![1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(super::relay_retry_delay(u32::MAX), Duration::from_secs(60));
+    }
+
     use super::*;
 
     #[test]

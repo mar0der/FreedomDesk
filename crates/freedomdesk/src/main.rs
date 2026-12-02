@@ -71,6 +71,8 @@ enum Cmd {
         pair: Vec<String>,
         #[arg(long, value_name = "PATH")]
         pairing_file: Option<PathBuf>,
+        #[command(flatten)]
+        limits: fd_relay::server::LimitArgs,
     },
     /// Save or forget the viewer relay token for a saved `relay://SESSION@URL`
     /// machine, so `view`, `agent`, `mcp` and the GUI connect without flags.
@@ -129,7 +131,7 @@ fn main() -> Result<()> {
         Cmd::Authorize(a) => authorized::run(&dir, a),
         Cmd::Agent(a) => std::process::exit(agent::run(&dir, a)),
         Cmd::Mcp => mcp::run(&dir),
-        Cmd::Relay { listen, pair, pairing_file } => run_relay(listen, pair, pairing_file),
+        Cmd::Relay { listen, pair, pairing_file, limits } => run_relay(listen, pair, pairing_file, limits),
         Cmd::RelayToken { address, token_file, stdin, forget } => run_relay_token(&dir, &address, token_file, stdin, forget),
         Cmd::Consent(a) => consent::run(a),
         #[cfg(target_os = "linux")]
@@ -160,7 +162,12 @@ fn run_relay_token(dir: &std::path::Path, address: &str, file: Option<PathBuf>, 
     Ok(())
 }
 
-fn run_relay(listen: std::net::SocketAddr, pair: Vec<String>, pairing_file: Option<PathBuf>) -> Result<()> {
+fn run_relay(
+    listen: std::net::SocketAddr,
+    pair: Vec<String>,
+    pairing_file: Option<PathBuf>,
+    limits: fd_relay::server::LimitArgs,
+) -> Result<()> {
     use fd_relay::pairing::PairingTable;
     use fd_relay::server::RelayServer;
     use std::sync::Arc;
@@ -185,5 +192,5 @@ fn run_relay(listen: std::net::SocketAddr, pair: Vec<String>, pairing_file: Opti
         .enable_all()
         .build()
         .context("tokio")?;
-    rt.block_on(RelayServer::new(listen, table).run())
+    rt.block_on(RelayServer::new(listen, table).with_limits(limits.to_limits()).run())
 }

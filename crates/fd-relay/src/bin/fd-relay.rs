@@ -21,6 +21,9 @@ struct Args {
     /// Quick single-session pairing (dev / smoke tests).
     #[arg(long, value_name = "SESSION:HOST_TOKEN:VIEWER_TOKEN")]
     pair: Vec<String>,
+
+    #[command(flatten)]
+    limits: fd_relay::server::LimitArgs,
 }
 
 fn main() -> Result<()> {
@@ -40,6 +43,7 @@ fn main() -> Result<()> {
         };
         table.insert(s, h, v)?;
         log::info!("paired session {s} (fp {})", PairingTable::session_fingerprint(s));
+        log::warn!("--pair puts tokens on the command line (visible in ps); prefer --pairing-file");
     }
     if table.is_empty() {
         bail!("no sessions configured; use --pair or --pairing-file");
@@ -52,5 +56,5 @@ fn main() -> Result<()> {
         .enable_all()
         .build()
         .context("tokio runtime")?;
-    rt.block_on(RelayServer::new(args.listen, table).run())
+    rt.block_on(RelayServer::new(args.listen, table).with_limits(args.limits.to_limits()).run())
 }
