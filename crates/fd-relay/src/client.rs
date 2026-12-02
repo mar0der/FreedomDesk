@@ -13,14 +13,146 @@ use tungstenite::{Message, WebSocket};
 use url::Url;
 use zeroize::Zeroizing;
 
+/// Why a relay dial failed, for user-facing messages. Never carries tokens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelayError {
+    /// TCP connect / DNS failed, or the URL did not lead to a relay.
+    Unreachable(String),
+    /// No answer in time; the phase that stalled.
+    Timeout(&'static str),
+    /// TLS failed (e.g. certificate not trusted).
+    Tls(String),
+    /// Session id or token rejected.
+    Auth,
+    /// Authenticated, but the other side did not show up in time.
+    PeerOffline,
+    /// The relay recycled our waiting registration.
+    Expired,
+    /// A newer connection for the same session replaced ours.
+    Replaced,
+    /// Anything else the relay said or did.
+    Protocol(String),
+}
+
+impl std::fmt::Display for RelayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RelayError::Unreachable(d) => write!(f, "relay unreachable: {d}"),
+            RelayError::Timeout(p) => write!(f, "relay timed out ({p})"),
+            RelayError::Tls(d) => write!(f, "relay TLS failed: {d}"),
+            RelayError::Auth => write!(f, "relay rejected the session id or token"),
+            RelayError::PeerOffline => write!(f, "the other side is not connected to the relay"),
+            RelayError::Expired => write!(f, "relay ended the wait; reconnect"),
+            RelayError::Replaced => write!(f, "replaced by a newer connection for this session"),
+            RelayError::Protocol(d) => write!(f, "relay: {d}"),
+        }
+    }
+}
+
+impl std::error::Error for RelayError {}
+
+/// Timeouts for [`dial_relay_opts`].
+#[derive(Clone, Copy, Debug)]
+pub struct DialOptions {
+    /// TCP connect (per resolved address).
+    pub connect_timeout: Duration,
+    /// TLS, WebSocket upgrade and the relay's first reply.
+    pub io_timeout: Duration,
+    /// Give up when the other side has not joined within this long
+    /// (viewers); None waits as long as the relay allows (hosts).
+    pub peer_wait: Option<Duration>,
+}
+
+impl Default for DialOptions {
+    fn default() -> Self {
+        Self { connect_timeout: Duration::from_secs(10), io_timeout: Duration::from_secs(15), peer_wait: None }
+    }
+}
+
+/// While waiting for the peer, how long without any relay message (current
+/// relays send a keepalive every 25 s) before the link is treated as dead.
+const WAIT_SILENCE: Duration = Duration::from_secs(120);
+
 /// Connect to `relay_url` (`ws://`, `wss://`, or bare `tcp://host:port` for tests).
 /// After pairing, spawns a bridge thread and returns the local end of a TcpStream pair.
 pub fn dial_relay(relay_url: &str, role: Role, session_id: &str, token: &str) -> Result<TcpStream> {
+    dial_relay_opts(relay_url, role, session_id, token, &DialOptions::default())
+}
+
+/// [`dial_relay`] with explicit timeouts. Errors carry a [`RelayError`].
+pub fn dial_relay_opts(relay_url: &str, role: Role, session_id: &str, token: &str, o: &DialOptions) -> Result<TcpStream> {
     let url = normalize_url(relay_url)?;
     if url.scheme() == "tcp" || url.scheme() == "fdrelay" {
-        tcp_dial(&url, role, session_id, token)
+        tcp_dial(&url, role, session_id, token, o)
     } else {
-        ws_dial(&url, role, session_id, token)
+        ws_dial(&url, role, session_id, token, o)
+    }
+}
+
+/// Resolve and connect with a timeout, mapping failures to [`RelayError`].
+fn connect_tcp(host: &str, port: u16, o: &DialOptions) -> Result<TcpStream> {
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| RelayError::Unreachable(format!("could not resolve {host}")))?
+        .collect();
+    let mut last = RelayError::Unreachable(format!("{host} has no address"));
+    for a in addrs {
+        match TcpStream::connect_timeout(&a, o.connect_timeout) {
+            Ok(s) => {
+                s.set_nodelay(true)?;
+                s.set_read_timeout(Some(o.io_timeout))?;
+                s.set_write_timeout(Some(Duration::from_secs(30)))?;
+                return Ok(s);
+            }
+            Err(e) if io_would_block(&e) => last = RelayError::Timeout("connecting"),
+            Err(e) => last = RelayError::Unreachable(format!("{host}:{port}: {}", e.kind())),
+        }
+    }
+    Err(last.into())
+}
+
+/// Map a relay `Error` message to [`RelayError`].
+fn server_error(message: &str) -> anyhow::Error {
+    match message {
+        "invalid session or token" => RelayError::Auth,
+        m if m.starts_with("waited too long") => RelayError::Expired,
+        m if m.starts_with("replaced by a newer") => RelayError::Replaced,
+        m => RelayError::Protocol(m.chars().filter(|c| !c.is_control()).take(160).collect()),
+    }
+    .into()
+}
+
+/// Tracks the join phase: first reply (io timeout), then peer wait.
+struct JoinClock {
+    start: std::time::Instant,
+    replied: bool,
+    peer_wait: Option<Duration>,
+}
+
+impl JoinClock {
+    fn new(o: &DialOptions) -> Self {
+        Self { start: std::time::Instant::now(), replied: false, peer_wait: o.peer_wait }
+    }
+    /// Read timeout to use once the relay has replied.
+    fn wait_timeout(&self) -> Duration {
+        match self.peer_wait {
+            Some(w) => w.saturating_sub(self.start.elapsed()).clamp(Duration::from_millis(50), WAIT_SILENCE),
+            None => WAIT_SILENCE,
+        }
+    }
+    fn waited_out(&self) -> bool {
+        self.peer_wait.is_some_and(|w| self.start.elapsed() >= w)
+    }
+    /// A read timed out: decide what that means.
+    fn on_timeout(&self) -> RelayError {
+        if !self.replied {
+            RelayError::Timeout("waiting for the relay to answer")
+        } else if self.peer_wait.is_some() {
+            RelayError::PeerOffline
+        } else {
+            RelayError::Timeout("relay went silent")
+        }
     }
 }
 
@@ -37,27 +169,38 @@ fn join_msg(role: Role, session_id: &str, token: &str) -> Result<Zeroizing<Vec<u
     Ok(Zeroizing::new(encode_ctrl(&join)?))
 }
 
-/// Relay error text is shown to users: printable and bounded.
-fn relay_error(message: &str) -> anyhow::Error {
-    let clean: String = message.chars().filter(|c| !c.is_control()).take(160).collect();
-    anyhow::anyhow!("relay: {clean}")
-}
-
 // ------------------------------------------------------------ raw TCP
 
-fn tcp_dial(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpStream> {
+fn tcp_dial(url: &Url, role: Role, session_id: &str, token: &str, o: &DialOptions) -> Result<TcpStream> {
     let host = url.host_str().context("relay host")?;
     let port = url.port().unwrap_or(47880);
-    let addr = format!("{host}:{port}");
-    let mut stream = TcpStream::connect(&addr).with_context(|| format!("relay tcp {addr}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(120)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let mut stream = connect_tcp(host, port, o)?;
     write_ctrl(&mut stream, &join_msg(role, session_id, token)?)?;
+    let mut clock = JoinClock::new(o);
     loop {
-        match read_ctrl(&mut stream)? {
-            ServerMsg::WaitPeer => continue,
+        let msg = match read_ctrl(&mut stream) {
+            Ok(m) => m,
+            Err(e) => {
+                let timed_out = e.downcast_ref::<std::io::Error>().is_some_and(io_would_block);
+                if timed_out {
+                    return Err(clock.on_timeout().into());
+                }
+                if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof) {
+                    return Err(RelayError::Protocol("relay closed the connection".into()).into());
+                }
+                return Err(e);
+            }
+        };
+        clock.replied = true;
+        match msg {
+            ServerMsg::WaitPeer => {
+                if clock.waited_out() {
+                    return Err(RelayError::PeerOffline.into());
+                }
+                stream.set_read_timeout(Some(clock.wait_timeout()))?;
+            }
             ServerMsg::Ready => break,
-            ServerMsg::Error { message } => return Err(relay_error(&message)),
+            ServerMsg::Error { message } => return Err(server_error(&message)),
         }
     }
     bridge_local_tcp(stream)
@@ -141,7 +284,7 @@ fn ws_config() -> WebSocketConfig {
     WebSocketConfig::default().max_message_size(Some(1 << 20)).max_frame_size(Some(1 << 20))
 }
 
-fn ws_dial(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpStream> {
+fn ws_dial(url: &Url, role: Role, session_id: &str, token: &str, o: &DialOptions) -> Result<TcpStream> {
     let host = url.host_str().context("relay host")?;
     let tls = match url.scheme() {
         "wss" => true,
@@ -149,24 +292,53 @@ fn ws_dial(url: &Url, role: Role, session_id: &str, token: &str) -> Result<TcpSt
         other => bail!("unsupported relay URL scheme {other:?} (use wss://, ws:// or tcp://)"),
     };
     let port = url.port().unwrap_or(if tls { 443 } else { 80 });
-    let tcp = TcpStream::connect((host, port)).with_context(|| format!("relay tcp {host}:{port}"))?;
-    tcp.set_nodelay(true)?;
-    tcp.set_read_timeout(Some(Duration::from_secs(120)))?;
-    tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let tcp = connect_tcp(host, port, o)?;
     let request = url.as_str().into_client_request().context("ws request")?;
     if !tls {
-        let (ws, _resp) = tungstenite::client::client_with_config(request, tcp, Some(ws_config()))
-            .map_err(|e| anyhow::anyhow!("relay ws {url}: {e}"))?;
-        return ws_join_loop(ws, role, session_id, token);
+        let (ws, _resp) = tungstenite::client::client_with_config(request, tcp, Some(ws_config())).map_err(ws_upgrade_error)?;
+        return ws_join_loop(ws, role, session_id, token, o);
     }
     // Force HTTP/1.1 ALPN: behind an HTTP/2 nginx a default (h2) ALPN leaves
     // the handshake hanging, so nginx never sees the GET upgrade.
     let mut builder = SslConnector::builder(SslMethod::tls()).context("tls connector")?;
     builder.set_alpn_protos(b"\x08http/1.1").context("alpn http/1.1")?;
-    let stream = builder.build().connect(host, tcp).with_context(|| format!("relay tls {host}"))?;
-    let (ws, _resp) = tungstenite::client::client_with_config(request, stream, Some(ws_config()))
-        .map_err(|e| anyhow::anyhow!("relay ws {url}: {e}"))?;
-    ws_join_loop(ws, role, session_id, token)
+    let stream = builder.build().connect(host, tcp).map_err(tls_error)?;
+    let (ws, _resp) = tungstenite::client::client_with_config(request, stream, Some(ws_config())).map_err(ws_upgrade_error)?;
+    ws_join_loop(ws, role, session_id, token, o)
+}
+
+fn tls_error<S: std::fmt::Debug>(e: openssl::ssl::HandshakeError<S>) -> anyhow::Error {
+    if let openssl::ssl::HandshakeError::WouldBlock(_) = e {
+        // The socket read timeout fired mid-handshake.
+        return RelayError::Timeout("TLS handshake").into();
+    }
+    if let openssl::ssl::HandshakeError::Failure(ref mid) = e {
+        if mid.error().io_error().is_some_and(io_would_block) {
+            return RelayError::Timeout("TLS handshake").into();
+        }
+    }
+    let text = e.to_string().to_ascii_lowercase();
+    let detail = if text.contains("certificate verify failed") || text.contains("self-signed") || text.contains("self signed") {
+        "the relay's certificate is not trusted (self-signed, expired, wrong name, or intercepted)".to_string()
+    } else if text.contains("timed out") || text.contains("would block") || text.contains("resource temporarily") {
+        return RelayError::Timeout("TLS handshake").into();
+    } else {
+        e.to_string().chars().filter(|c| !c.is_control()).take(160).collect()
+    };
+    RelayError::Tls(detail).into()
+}
+
+fn ws_upgrade_error<S: Read + Write>(e: tungstenite::HandshakeError<tungstenite::ClientHandshake<S>>) -> anyhow::Error {
+    let e = match e {
+        tungstenite::HandshakeError::Failure(e) => e,
+        tungstenite::HandshakeError::Interrupted(_) => return RelayError::Timeout("WebSocket upgrade").into(),
+    };
+    match e {
+        tungstenite::Error::Io(io) if io_would_block(&io) => RelayError::Timeout("WebSocket upgrade"),
+        tungstenite::Error::Http(resp) => RelayError::Unreachable(format!("relay URL answered HTTP {} (wrong path?)", resp.status())),
+        other => RelayError::Unreachable(format!("WebSocket upgrade failed: {other}")),
+    }
+    .into()
 }
 
 fn ws_join_loop<S: Read + Write + RawTcp + Send + 'static>(
@@ -174,32 +346,40 @@ fn ws_join_loop<S: Read + Write + RawTcp + Send + 'static>(
     role: Role,
     session_id: &str,
     token: &str,
+    o: &DialOptions,
 ) -> Result<TcpStream> {
     ws.send(Message::Binary(join_msg(role, session_id, token)?.to_vec().into()))?;
+    let mut clock = JoinClock::new(o);
     loop {
         let msg = match ws.read() {
             Ok(m) => m,
-            Err(e) if is_ws_timeout(&e) => continue,
-            Err(e) => return Err(e).context("relay ws read"),
+            Err(e) if is_ws_timeout(&e) => return Err(clock.on_timeout().into()),
+            Err(e) => return Err(RelayError::Protocol(format!("connection lost: {e}")).into()),
         };
         let data: Vec<u8> = match msg {
             Message::Binary(d) => d.to_vec(),
             Message::Text(t) => t.as_bytes().to_vec(),
             Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
-            Message::Close(_) => bail!("relay closed before ready"),
+            Message::Close(_) => return Err(RelayError::Protocol("relay closed the connection".into()).into()),
         };
         if data.len() < CTRL_PREFIX.len() {
             continue;
         }
-        let reply = fd_relay_proto::decode_ctrl_server(&data).map_err(|e| anyhow::anyhow!("relay ctrl: {e}"))?;
+        let reply = fd_relay_proto::decode_ctrl_server(&data).map_err(|e| RelayError::Protocol(format!("bad control message: {e}")))?;
+        clock.replied = true;
         match reply {
-            ServerMsg::WaitPeer => continue,
+            ServerMsg::WaitPeer => {
+                if clock.waited_out() {
+                    return Err(RelayError::PeerOffline.into());
+                }
+                ws.get_ref().raw_tcp().set_read_timeout(Some(clock.wait_timeout()))?;
+            }
             ServerMsg::Ready => {
                 let (client, server) = loopback_pair()?;
                 thread::spawn(move || copy_bidirectional_ws(server, ws));
                 return Ok(client);
             }
-            ServerMsg::Error { message } => return Err(relay_error(&message)),
+            ServerMsg::Error { message } => return Err(server_error(&message)),
         }
     }
 }
@@ -393,12 +573,15 @@ fn copy_bidirectional_ws<S: Read + Write + RawTcp>(mut tcp: TcpStream, mut ws: W
 
 #[cfg(test)]
 mod tests {
-    use super::relay_error;
+    use super::*;
 
     #[test]
-    fn relay_error_is_sanitised() {
-        let e = relay_error(&format!("bad\u{1b}[31m\nthing{}", "x".repeat(500))).to_string();
-        assert!(!e.chars().any(|c| c.is_control()));
-        assert!(e.len() < 200);
+    fn server_errors_are_typed_and_sanitised() {
+        let t = |m: &str| server_error(m).downcast::<RelayError>().unwrap();
+        assert_eq!(t("invalid session or token"), RelayError::Auth);
+        assert_eq!(t("waited too long for the other side; reconnect"), RelayError::Expired);
+        assert_eq!(t("replaced by a newer connection for this session"), RelayError::Replaced);
+        let RelayError::Protocol(m) = t(&format!("bad\u{1b}[31m\nthing{}", "x".repeat(500))) else { panic!() };
+        assert!(!m.chars().any(|c| c.is_control()) && m.len() <= 160);
     }
 }

@@ -1221,6 +1221,7 @@ dependencies = [
  "fd-relay-proto",
  "libc",
  "log",
+ "openssl",
  "png 0.17.16",
  "serde",
  "serde_json",

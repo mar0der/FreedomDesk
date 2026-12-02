@@ -150,6 +150,19 @@ pub fn run(dir: &Path, args: ViewArgs) -> Result<()> {
 
 /// Map opaque errors to short UI strings (auth, relay, timeout, TLS-ish).
 pub fn format_connect_error(err: &anyhow::Error) -> String {
+    use fd_relay::RelayError as R;
+    if let Some(r) = err.chain().find_map(|e| e.downcast_ref::<R>()) {
+        return match r {
+            R::Unreachable(d) => format!("Could not reach the relay ({d}). Check the relay address, and that this network allows outbound HTTPS."),
+            R::Timeout(phase) => format!("The relay did not answer in time ({phase}). It may be down, or this network blocks it."),
+            R::Tls(d) => format!("Secure connection to the relay failed: {d}. On a company network, HTTPS inspection can cause this."),
+            R::Auth => "Relay authentication failed: check the session name and the viewer token.".into(),
+            R::PeerOffline => "The host is not connected to the relay right now (switched off, asleep, offline, or FreedomDesk is not running there).".into(),
+            R::Expired => "The relay ended the wait. Try again.".into(),
+            R::Replaced => "Another connection to this session took over.".into(),
+            R::Protocol(d) => format!("Relay error: {d}"),
+        };
+    }
     let chain = format!("{err:#}").to_ascii_lowercase();
     if chain.contains("host key mismatch") || chain.contains("host key changed") {
         return "Authentication failed: host key does not match the pinned fingerprint.".into();

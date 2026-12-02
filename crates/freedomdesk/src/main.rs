@@ -8,6 +8,8 @@
 mod agent;
 #[cfg(test)]
 mod agent_loopback;
+#[cfg(test)]
+mod relay_error_matrix;
 mod authorized;
 mod clipboard;
 mod consent;

@@ -1,7 +1,7 @@
 //! Relay connection options (outbound dial; E2E encryption unchanged).
 
 use anyhow::{bail, Context, Result};
-use fd_relay::dial_relay;
+use fd_relay::{dial_relay_opts, DialOptions};
 use fd_relay_proto::Role;
 use std::net::TcpStream;
 
@@ -30,12 +30,24 @@ pub fn normalize_relay_url(url: &str) -> String {
     }
 }
 
+/// How long a viewer waits for the host to be on the relay. A host that
+/// just lost its link re-registers within seconds (see host relay backoff).
+pub const VIEWER_PEER_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
 pub fn dial(role: Role, relay: &RelayConnect) -> Result<TcpStream> {
+    let opts = DialOptions {
+        peer_wait: (role == Role::Viewer).then_some(VIEWER_PEER_WAIT),
+        ..DialOptions::default()
+    };
+    dial_with(role, relay, &opts)
+}
+
+pub fn dial_with(role: Role, relay: &RelayConnect, opts: &DialOptions) -> Result<TcpStream> {
     if relay.token.len() < 8 {
         bail!("relay token missing or too short (save it on the machine, or use --relay-token-file)");
     }
     let url = normalize_relay_url(&relay.url);
-    dial_relay(&url, role, &relay.session_id, &relay.token).with_context(|| {
+    dial_relay_opts(&url, role, &relay.session_id, &relay.token, opts).with_context(|| {
         format!(
             "relay {} session {} ({})",
             url,

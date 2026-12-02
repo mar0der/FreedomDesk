@@ -177,9 +177,11 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
                     s
                 }
                 Err(e) if once => return Err(e),
-                // Normal: the relay recycles idle registrations (max wait).
-                Err(e) if format!("{e:#}").contains("waited too long") => {
-                    log::info!("relay registration expired; re-registering");
+                // Normal while idle: the relay recycled our registration, or
+                // (older relays without keepalive) went quiet. Re-register now.
+                Err(e) if relay_recycled(&e) => {
+                    log::info!("relay: {e:#}; re-registering");
+                    failures = 0;
                     continue;
                 }
                 Err(e) => {
@@ -386,6 +388,13 @@ struct Counters {
     input_ignored: AtomicU64,
     views: AtomicU64,
     keyframe_requests: AtomicU64,
+}
+
+fn relay_recycled(e: &anyhow::Error) -> bool {
+    use fd_relay::RelayError as R;
+    e.chain()
+        .find_map(|c| c.downcast_ref::<R>())
+        .is_some_and(|r| matches!(r, R::Expired | R::Timeout("relay went silent")))
 }
 
 /// Backoff between relay re-registrations: 1, 2, 4 … capped at 60 s.
