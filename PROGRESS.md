@@ -91,7 +91,7 @@ Commits: ffd7f8d, 0a437d7, f9b0d9f, 7d389bb, 71e29f5, 7cc27f9, 0557f3a (+ this d
 ## Installed binaries on the20th (1 Dec 2026, 22:53)
 Built from commit **5acb1a8** (`cargo build --release`), copied with `install -m 0755` (real files, not symlinks into `target/`):
 - `~/.local/opt/fd-relay/bin/fd-relay` — per Petar's 1 Dec ruling. Binary only: no unit, nothing started.
-- `~/.local/opt/freedomdesk/bin/freedomdesk` — staged copy for `freedomdesk-relay-host.service`. **Not switched yet:** `~/.config/freedomdesk-relay/run-host.sh` still runs `target/release/freedomdesk` (pending OK to restart the service).
+- `~/.local/opt/freedomdesk/bin/freedomdesk` — now used by `freedomdesk-relay-host.service` (PO OK, 2 Dec 23:52): `run-host.sh` backed up to `run-host.sh.bak-20261202`, `BIN=` switched, service restarted. Verified: MainPID exe = installed path, same host fingerprint `EQSY-…-J5PO`, "Registering with relay … (session the20th)" logged, outbound connection to :443 ESTABLISHED. No rollback needed. From now on, update it only on purpose (`install -m 0755` + restart), never by rebuilding `target/`.
 - `scripts/relay-e2e.sh` passed with both installed binaries; afterwards nothing was left running or listening.
 - Nothing installed on the21th or the Mac; nothing changed on the18th or www.petarpetkov.com/freedomdesk.
 
