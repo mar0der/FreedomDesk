@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Reproducible, unsigned Windows viewer build (cross-compiled with mingw-w64).
 #
-# Same commit + same toolchain (rustc, mingw-w64, perl for vendored OpenSSL)
+# Same commit + same toolchain (rustc, mingw-w64)
 # => byte-identical freedomdesk.exe. Prints its SHA-256.
 #
-# Why a fixed target directory: vendored OpenSSL compiles its install paths
-# (OPENSSLDIR etc.) into the binary as C strings, which --remap-path-prefix
-# cannot rewrite. Building at one fixed absolute path keeps them identical
-# across machines and checkouts. Rust-side paths are remapped as well, so no
-# home directory or user name ends up in the exe.
+# Why a fixed target directory: C dependencies (openh264, ring) could bake
+# build paths into the binary, which --remap-path-prefix cannot rewrite
+# (vendored OpenSSL did until 3 Dec 2026). Building at one fixed absolute path
+# keeps the output identical across checkouts. Rust-side paths are remapped,
+# so no home directory or user name ends up in the exe.
 #
 # Usage: scripts/build-windows-release.sh [--clean]
 #   FD_WIN_TARGET_DIR  build dir (default /tmp/freedomdesk-win-release)
@@ -35,12 +35,20 @@ export RUSTFLAGS="${RUSTFLAGS:-} \
   --remap-path-prefix=$ROOT=/build/src \
   --remap-path-prefix=$CARGO_HOME_DIR=/cargo \
   --remap-path-prefix=$RUSTUP_HOME_DIR=/rustup"
-# No extra CFLAGS on purpose: OpenSSL stores its full compiler command line
-# in the binary ("compiler: ..."), so path-mapping flags would themselves
-# leak local paths. Release C code embeds no __FILE__ paths.
+# No extra CFLAGS: release C code embeds no __FILE__ paths (checked).
 
-cargo build --locked --release --target "$TARGET" -p freedomdesk --features vendored-openssl
+cargo build --locked --release --target "$TARGET" -p freedomdesk
 EXE="$TDIR/$TARGET/release/freedomdesk.exe"
+
+# Portable exe: it may only import DLLs that ship with Windows 10/11.
+# (A libstdc++-6.dll import slipped through until 3 Dec 2026.)
+ALLOWED='^(advapi32|bcrypt|bcryptprimitives|combase|crypt32|dwmapi|gdi32|imm32|kernel32|msvcrt|ntdll|ole32|oleaut32|opengl32|shell32|shlwapi|user32|userenv|uxtheme|winmm|ws2_32|api-ms-win-[a-z0-9-]+)\.dll$'
+BAD=$(x86_64-w64-mingw32-objdump -p "$EXE" | awk '/DLL Name:/{print tolower($3)}' | sort -u | grep -Ev "$ALLOWED" || true)
+if [[ -n "$BAD" ]]; then
+  echo "ERROR: freedomdesk.exe imports non-system DLLs:" >&2
+  echo "$BAD" >&2
+  exit 1
+fi
 mkdir -p "$OUT"
 cp "$EXE" "$OUT/freedomdesk.exe"
 ( cd "$OUT" && sha256sum freedomdesk.exe | tee freedomdesk.exe.sha256 )

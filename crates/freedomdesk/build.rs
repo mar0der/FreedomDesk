@@ -20,10 +20,39 @@ fn main() {
         // Reproducible PE: no link-time timestamp in the header.
         println!("cargo:rustc-link-arg-bins=-Wl,--no-insert-timestamp");
     }
+    if windows && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        static_libstdcxx();
+    }
     if windows {
         embed_resources();
     }
     println!("cargo:rustc-env=FD_VERSION={}", env!("CARGO_PKG_VERSION"));
+}
+
+/// openh264 is C++ and its build links `-lstdc++`, which mingw resolves to
+/// the DLL import library: the exe then needs libstdc++-6.dll, which stock
+/// Windows does not have. Put a private copy of the *static* libstdc++.a first
+/// on the linker search path so the portable exe has no such dependency.
+fn static_libstdcxx() {
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let arch = target.split('-').next().unwrap_or("x86_64");
+    let cxx = std::env::var(format!("CXX_{}", target.replace('-', "_")))
+        .or_else(|_| std::env::var("CXX"))
+        .unwrap_or_else(|_| format!("{arch}-w64-mingw32-g++"));
+    let out = std::process::Command::new(&cxx).arg("-print-file-name=libstdc++.a").output();
+    let Ok(out) = out else {
+        println!("cargo:warning=could not run {cxx}; the exe may need libstdc++-6.dll");
+        return;
+    };
+    let lib = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !Path::new(&lib).is_absolute() || !Path::new(&lib).exists() {
+        println!("cargo:warning=static libstdc++.a not found via {cxx}; the exe may need libstdc++-6.dll");
+        return;
+    }
+    let dir = Path::new(&std::env::var("OUT_DIR").unwrap()).join("static-cxx");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&lib, dir.join("libstdc++.a")).unwrap();
+    println!("cargo:rustc-link-search=native={}", dir.display());
 }
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

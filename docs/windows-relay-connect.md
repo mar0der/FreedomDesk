@@ -12,10 +12,17 @@ Get-FileHash .\freedomdesk.exe -Algorithm SHA256
 
 Windows SmartScreen may warn; the build is unsigned until SignPath Foundation signing is enabled.
 
-Cross-compile (mingw-w64) with vendored OpenSSL:
+**Company networks with HTTPS inspection:** `wss://` relay connections use rustls with the
+**Windows certificate store** (rustls-platform-verifier), the same trust a browser uses. If IT
+installed an inspection CA in Windows, the relay connection works through it; if the proxy's CA
+is *not* trusted by Windows, the viewer says "the relay's certificate is not trusted … or
+intercepted". Session content stays end-to-end encrypted (Noise) either way — an inspecting
+proxy sees only ciphertext and cannot impersonate the pinned host key.
+
+Cross-compile (mingw-w64; pure-Rust TLS, no OpenSSL). Reproducible release build: `scripts/build-windows-release.sh`.
 
 ```bash
-cargo build --release --target x86_64-pc-windows-gnu -p freedomdesk --features vendored-openssl
+cargo build --release --target x86_64-pc-windows-gnu -p freedomdesk
 ```
 
 ## Relay + host (home Linux)

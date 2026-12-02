@@ -2,7 +2,8 @@
 
 use anyhow::{bail, Context, Result};
 use fd_relay_proto::{encode_ctrl, ClientMsg, Role, ServerMsg, CTRL_PREFIX};
-use openssl::ssl::{SslConnector, SslMethod};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
@@ -283,10 +284,65 @@ impl RawTcp for TcpStream {
     }
 }
 
-impl RawTcp for openssl::ssl::SslStream<TcpStream> {
+impl RawTcp for StreamOwned<ClientConnection, TcpStream> {
     fn raw_tcp(&self) -> &TcpStream {
-        self.get_ref()
+        &self.sock
     }
+}
+
+/// rustls client config: ring crypto, safe protocol versions, the OS trust
+/// store (rustls-platform-verifier: Windows CryptoAPI, macOS Security
+/// framework, Linux system roots — so enterprise/inspection CAs installed in
+/// the OS are trusted, like a browser), HTTP/1.1 ALPN. Built once.
+fn tls_config() -> Result<std::sync::Arc<ClientConfig>> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    use std::sync::{Arc, OnceLock};
+    static CFG: OnceLock<std::result::Result<Arc<ClientConfig>, String>> = OnceLock::new();
+    CFG.get_or_init(|| {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_platform_verifier()
+            .map_err(|e| e.to_string())?
+            .with_no_client_auth();
+        // Force HTTP/1.1: behind an HTTP/2 nginx an h2 ALPN would leave the
+        // WebSocket upgrade hanging (nginx never sees the GET).
+        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Arc::new(cfg))
+    })
+    .clone()
+    .map_err(|e| RelayError::Tls(format!("TLS setup: {e}")).into())
+}
+
+/// Connect TLS over `tcp` and finish the handshake now, so certificate
+/// problems surface as [`RelayError::Tls`] rather than a WebSocket error.
+fn tls_connect(host: &str, tcp: TcpStream) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    let name = ServerName::try_from(host.to_string()).map_err(|_| RelayError::Unreachable(format!("invalid relay host name {host}")))?;
+    let conn = ClientConnection::new(tls_config()?, name).map_err(|e| RelayError::Tls(e.to_string()))?;
+    let mut tls = StreamOwned::new(conn, tcp);
+    while tls.conn.is_handshaking() {
+        if let Err(e) = tls.conn.complete_io(&mut tls.sock) {
+            return Err(tls_error(e));
+        }
+    }
+    Ok(tls)
+}
+
+fn tls_error(e: std::io::Error) -> anyhow::Error {
+    if io_would_block(&e) {
+        return RelayError::Timeout("TLS handshake").into();
+    }
+    let detail = match e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+        Some(rustls::Error::InvalidCertificate(_)) => {
+            "the relay's certificate is not trusted (self-signed, expired, wrong name, or intercepted)".to_string()
+        }
+        Some(rustls::Error::NoApplicationProtocol) => "the relay does not offer HTTP/1.1".to_string(),
+        Some(other) => other.to_string(),
+        None if e.kind() == std::io::ErrorKind::UnexpectedEof => "connection closed during the TLS handshake".to_string(),
+        None => e.to_string(),
+    };
+    RelayError::Tls(detail.chars().filter(|c| !c.is_control()).take(160).collect()).into()
 }
 
 /// Client-side cap: a hostile relay cannot make us buffer huge messages.
@@ -308,34 +364,9 @@ fn ws_dial(url: &Url, role: Role, session_id: &str, token: &str, o: &DialOptions
         let (ws, _resp) = tungstenite::client::client_with_config(request, tcp, Some(ws_config())).map_err(ws_upgrade_error)?;
         return ws_join_loop(ws, role, session_id, token, o);
     }
-    // Force HTTP/1.1 ALPN: behind an HTTP/2 nginx a default (h2) ALPN leaves
-    // the handshake hanging, so nginx never sees the GET upgrade.
-    let mut builder = SslConnector::builder(SslMethod::tls()).context("tls connector")?;
-    builder.set_alpn_protos(b"\x08http/1.1").context("alpn http/1.1")?;
-    let stream = builder.build().connect(host, tcp).map_err(tls_error)?;
+    let stream = tls_connect(host, tcp)?;
     let (ws, _resp) = tungstenite::client::client_with_config(request, stream, Some(ws_config())).map_err(ws_upgrade_error)?;
     ws_join_loop(ws, role, session_id, token, o)
-}
-
-fn tls_error<S: std::fmt::Debug>(e: openssl::ssl::HandshakeError<S>) -> anyhow::Error {
-    if let openssl::ssl::HandshakeError::WouldBlock(_) = e {
-        // The socket read timeout fired mid-handshake.
-        return RelayError::Timeout("TLS handshake").into();
-    }
-    if let openssl::ssl::HandshakeError::Failure(ref mid) = e {
-        if mid.error().io_error().is_some_and(io_would_block) {
-            return RelayError::Timeout("TLS handshake").into();
-        }
-    }
-    let text = e.to_string().to_ascii_lowercase();
-    let detail = if text.contains("certificate verify failed") || text.contains("self-signed") || text.contains("self signed") {
-        "the relay's certificate is not trusted (self-signed, expired, wrong name, or intercepted)".to_string()
-    } else if text.contains("timed out") || text.contains("would block") || text.contains("resource temporarily") {
-        return RelayError::Timeout("TLS handshake").into();
-    } else {
-        e.to_string().chars().filter(|c| !c.is_control()).take(160).collect()
-    };
-    RelayError::Tls(detail).into()
 }
 
 fn ws_upgrade_error<S: Read + Write>(e: tungstenite::HandshakeError<tungstenite::ClientHandshake<S>>) -> anyhow::Error {
@@ -584,6 +615,20 @@ fn copy_bidirectional_ws<S: Read + Write + RawTcp>(mut tcp: TcpStream, mut ws: W
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Manual: TLS handshake only (no WebSocket, no relay Join) against a real
+    /// HTTP/2 nginx with a public CA, checking the OS trust store and that
+    /// HTTP/1.1 ALPN is negotiated. `FD_LIVE_TLS_HOST=host cargo test -p fd-relay live_tls -- --ignored`
+    #[test]
+    #[ignore = "network"]
+    fn live_tls_handshake() {
+        let host = std::env::var("FD_LIVE_TLS_HOST").expect("set FD_LIVE_TLS_HOST");
+        let o = DialOptions::default();
+        let tcp = connect_tcp(&host, 443, &o).unwrap();
+        let tls = tls_connect(&host, tcp).unwrap();
+        assert_eq!(tls.conn.alpn_protocol(), Some(&b"http/1.1"[..]));
+        println!("TLS ok: {:?}, ALPN http/1.1", tls.conn.protocol_version());
+    }
 
     #[test]
     fn server_errors_are_typed_and_sanitised() {

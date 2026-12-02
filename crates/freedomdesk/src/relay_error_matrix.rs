@@ -169,35 +169,27 @@ fn relay_timeout() {
 /// A WSS endpoint with a self-signed certificate, like an untrusted relay or
 /// a TLS-inspecting proxy.
 fn self_signed_wss() -> SocketAddr {
-    use openssl::asn1::Asn1Time;
-    use openssl::ec::{EcGroup, EcKey};
-    use openssl::hash::MessageDigest;
-    use openssl::nid::Nid;
-    use openssl::pkey::PKey;
-    use openssl::ssl::{SslAcceptor, SslMethod};
-    use openssl::x509::{X509NameBuilder, X509};
-    let key = PKey::from_ec_key(EcKey::generate(&EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap()).unwrap()).unwrap();
-    let mut name = X509NameBuilder::new().unwrap();
-    name.append_entry_by_text("CN", "127.0.0.1").unwrap();
-    let name = name.build();
-    let mut b = X509::builder().unwrap();
-    b.set_version(2).unwrap();
-    b.set_subject_name(&name).unwrap();
-    b.set_issuer_name(&name).unwrap();
-    b.set_pubkey(&key).unwrap();
-    b.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
-    b.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
-    b.sign(&key, MessageDigest::sha256()).unwrap();
-    let cert = b.build();
-    let mut acc = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
-    acc.set_private_key(&key).unwrap();
-    acc.set_certificate(&cert).unwrap();
-    let acc = acc.build();
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "localhost".into()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
+    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], key)
+        .unwrap();
+    let cfg = Arc::new(cfg);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            let _ = acc.accept(s); // the client aborts on the certificate
+        for mut s in l.incoming().flatten() {
+            let mut conn = rustls::ServerConnection::new(cfg.clone()).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            while conn.is_handshaking() {
+                if conn.complete_io(&mut s).is_err() {
+                    break; // the client aborts on the certificate
+                }
+            }
         }
     });
     addr

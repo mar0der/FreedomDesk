@@ -10,7 +10,6 @@ build = "build.rs"
 default = []
 ## Windows: keep CONSOLE subsystem for debugging (`cargo build --features console`).
 console = []
-vendored-openssl = ["fd-relay/vendored-openssl"]
 
 [dependencies]
 anyhow.workspace = true
@@ -47,4 +46,5 @@ embed-resource = "2.5"
 
 [dev-dependencies]
 proptest.workspace = true
-openssl = "0.10"
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
