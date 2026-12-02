@@ -390,6 +390,24 @@ impl SecureReader {
         }
     }
 
+    /// True once the peer has closed the connection (EOF or error) — without
+    /// consuming any data. For waits where the peer is not expected to send
+    /// anything (e.g. while the host user decides on consent).
+    pub fn peer_closed(&self) -> bool {
+        if self.stream.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let mut b = [0u8; 1];
+        let closed = match self.stream.peek(&mut b) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+            Err(_) => true,
+        };
+        let _ = self.stream.set_nonblocking(false);
+        closed
+    }
+
     /// Bound how long `recv` may block (None = forever).
     pub fn set_timeout(&self, t: Option<Duration>) -> Result<()> {
         self.stream.set_read_timeout(t)?;
@@ -710,6 +728,20 @@ fn check_private_perms(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn peer_closed_detects_hangup_without_consuming() {
+        let (mut h, mut v, _, _) = pair();
+        assert!(!h.reader.peer_closed());
+        v.writer.send(b"hello").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!h.reader.peer_closed(), "pending data is not a hangup");
+        assert_eq!(h.reader.recv().unwrap(), b"hello", "peek must not consume");
+        v.writer.shutdown();
+        drop(v);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(h.reader.peer_closed());
+    }
 
     mod prop {
         use super::*;

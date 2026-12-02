@@ -323,7 +323,22 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
         true
     } else {
         log::info!("asking local user to allow {viewer_name} [{fp}] from {peer}");
-        consent::ask(&viewer_name, &fp, &peer.to_string(), Duration::from_secs(shared.args.consent_timeout))
+        // The viewer sends nothing until it hears back; EOF here means it left
+        // (or the relay dropped it), so close the dialog instead of leaving it up.
+        let reader = &session.reader;
+        let outcome = consent::ask(
+            &viewer_name,
+            &fp,
+            &peer.to_string(),
+            Duration::from_secs(shared.args.consent_timeout),
+            &mut || !reader.peer_closed(),
+        );
+        if outcome == consent::Outcome::ViewerLeft {
+            log::info!("{viewer_name} [{fp}] left before the host user answered; consent dialog closed");
+            audit(shared, &peer, &viewer_name, &fp, "viewer_left", Duration::ZERO);
+            return Ok(());
+        }
+        outcome.allowed()
     };
     if !allowed {
         if let Ok(mut cd) = shared.prompt_cooldown.lock() {

@@ -31,40 +31,76 @@ fn is_invisible_format(c: char) -> bool {
         0x00AD | 0x061C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB)
 }
 
-/// Ask the local user. Blocks until answered or `timeout` elapses.
-pub fn ask(name: &str, fingerprint: &str, peer: &str, timeout: Duration) -> bool {
-    match ask_inner(name, fingerprint, peer, timeout) {
-        Ok(v) => v,
+/// Ask the local user. Blocks until answered, `timeout` elapses, or
+/// `still_wanted` returns false (the viewer left): then the dialog is closed
+/// and the answer is "no".
+pub fn ask(name: &str, fingerprint: &str, peer: &str, timeout: Duration, still_wanted: &mut dyn FnMut() -> bool) -> Outcome {
+    let exe = match std::env::current_exe().context("locating own executable") {
+        Ok(e) => e,
         Err(e) => {
             log::warn!("consent prompt failed ({e:#}); denying");
-            false
+            return Outcome::Denied;
+        }
+    };
+    let mut cmd = Command::new(exe);
+    // `--flag=value` form: peer-chosen text starting with '-' can't be read as a flag.
+    cmd.arg("consent")
+        .arg(format!("--name={name}"))
+        .arg(format!("--fingerprint={fingerprint}"))
+        .arg(format!("--peer={peer}"))
+        .arg(format!("--timeout={}", timeout.as_secs()));
+    match wait_for_answer(cmd, timeout + Duration::from_secs(5), still_wanted) {
+        Ok(o) => o,
+        Err(e) => {
+            log::warn!("consent prompt failed ({e:#}); denying");
+            Outcome::Denied
         }
     }
 }
 
-fn ask_inner(name: &str, fingerprint: &str, peer: &str, timeout: Duration) -> Result<bool> {
-    let exe = std::env::current_exe().context("locating own executable")?;
-    let mut child = Command::new(exe)
-        // `--flag=value` form: peer-chosen text starting with '-' can't be read as a flag.
-        .arg("consent")
-        .arg(format!("--name={name}"))
-        .arg(format!("--fingerprint={fingerprint}"))
-        .arg(format!("--peer={peer}"))
-        .arg(format!("--timeout={}", timeout.as_secs()))
-        .stdin(Stdio::null())
-        .spawn()
-        .context("spawning consent dialog")?;
-    let deadline = Instant::now() + timeout + Duration::from_secs(5);
+/// How a consent request ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Allowed,
+    /// Deny, closed window, dialog timeout, no display, or a failure.
+    Denied,
+    /// Nobody answered in time; the dialog was killed.
+    TimedOut,
+    /// The viewer went away; the dialog was killed.
+    ViewerLeft,
+}
+
+impl Outcome {
+    pub fn allowed(self) -> bool {
+        self == Outcome::Allowed
+    }
+}
+
+const POLL: Duration = Duration::from_millis(100);
+
+/// Run the dialog child and wait for its exit status (0 = allowed). Kills it
+/// at `deadline_after` or as soon as `still_wanted` says the request is moot.
+/// Generic over the command so tests can use a plain process (no UI).
+fn wait_for_answer(mut cmd: Command, deadline_after: Duration, still_wanted: &mut dyn FnMut() -> bool) -> Result<Outcome> {
+    let mut child = cmd.stdin(Stdio::null()).spawn().context("spawning consent dialog")?;
+    let deadline = Instant::now() + deadline_after;
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(status.success());
+            return Ok(if status.success() { Outcome::Allowed } else { Outcome::Denied });
         }
-        if Instant::now() > deadline {
+        let outcome = if Instant::now() > deadline {
+            Some(Outcome::TimedOut)
+        } else if !still_wanted() {
+            Some(Outcome::ViewerLeft)
+        } else {
+            None
+        };
+        if let Some(o) = outcome {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(false);
+            return Ok(o);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(POLL);
     }
 }
 
@@ -128,4 +164,63 @@ pub fn run(args: ConsentArgs) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("consent window: {e}"))?;
     // Window closed without a choice = deny.
     std::process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    //! Drive `wait_for_answer` with ordinary processes in place of the dialog:
+    //! nothing is ever shown on a display.
+    use super::*;
+
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(script);
+        c
+    }
+
+    #[test]
+    fn exit_status_is_the_answer() {
+        assert_eq!(wait_for_answer(sh("exit 0"), Duration::from_secs(5), &mut || true).unwrap(), Outcome::Allowed);
+        assert_eq!(wait_for_answer(sh("exit 1"), Duration::from_secs(5), &mut || true).unwrap(), Outcome::Denied);
+        assert_eq!(wait_for_answer(sh("exit 2"), Duration::from_secs(5), &mut || true).unwrap(), Outcome::Denied);
+    }
+
+    #[test]
+    fn viewer_leaving_kills_the_dialog() {
+        let t = Instant::now();
+        let mut polls = 0;
+        // The "dialog" would wait 30 s; the viewer leaves after ~3 polls.
+        let o = wait_for_answer(sh("exec sleep 30"), Duration::from_secs(60), &mut || {
+            polls += 1;
+            polls < 3
+        })
+        .unwrap();
+        assert_eq!(o, Outcome::ViewerLeft);
+        assert!(t.elapsed() < Duration::from_secs(3), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn deadline_kills_the_dialog() {
+        let t = Instant::now();
+        let o = wait_for_answer(sh("exec sleep 30"), Duration::from_millis(300), &mut || true).unwrap();
+        assert_eq!(o, Outcome::TimedOut);
+        assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn killed_dialog_process_is_gone() {
+        // The child must be reaped, not left running.
+        let marker = std::env::temp_dir().join(format!("fd-consent-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!("sleep 1; touch {}", marker.display());
+        let o = wait_for_answer(sh(&script), Duration::from_secs(10), &mut || false).unwrap();
+        assert_eq!(o, Outcome::ViewerLeft);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!marker.exists(), "dialog process kept running after being cancelled");
+    }
+
+    #[test]
+    fn spawn_failure_is_an_error() {
+        assert!(wait_for_answer(Command::new("/nonexistent/fd-consent"), Duration::from_secs(1), &mut || true).is_err());
+    }
 }
