@@ -96,3 +96,32 @@ Built from commit **5acb1a8** (`cargo build --release`), copied with `install -m
 - Nothing installed on the21th or the Mac; nothing changed on the18th or www.petarpetkov.com/freedomdesk.
 
 ## DONE_WINDOWS_VIEWER_RELAY
+
+---
+
+# Milestone 2 — Windows viewer + relay hardening (the20th, overnight 2–3 Dec 2026)
+
+Scope: `~/Developer/_po/desk/builders/win.md` → "Milestone 2". Local commits only, no push, nothing on the18th.
+
+| # | Item | Result |
+|---|------|--------|
+| 1 | Windows secret-file ACL | `fd_crypto::restrict_to_owner`: protected DACL, one ACE (current user, full control), via windows-sys; Unix 0600/0700. Applied to identity.key, relay-tokens, machines, authorized viewers; pre-existing files tightened on load; config folder locked only when we create it. Cross-compiles; Unix unit test; doc note in `docs/windows-relay-connect.md` |
+| 2 | fd-relay hardening | Handshake timeout 10 s; control frame ≤ 1 KiB; WS message ≤ 64 KiB; 256 conns / 16 per IP (loopback = nginx exempt, nginx `limit_conn` added to deploy doc); per session one waiting host + one waiting viewer (newest wins) and one active pair (new pair closes old); keepalive 25 s; max wait 1 h; idle 15 min; max session 12 h; 5 s send timeout to waiting peers; half-close with grace; SHA-256 + constant-time token compare; session ids printable ASCII; no tokens/raw input in logs; redacting Debug. Flags on `fd-relay` and `freedomdesk relay`. **Also fixed:** plain `ws://` client bridge stalled (mutex held across a blocking read); WouldBlock on a large write killed WSS sessions; RST at close lost the last bytes. Host re-registers with backoff; host ends sessions after 45 s of viewer silence. 22 relay tests (malformed/oversize, slowloris, wrong token/role/session, duplicate host, pair replacement, keepalive/expiry, idle, lifetime, caps, WS/mixed/full-duplex 2 MB) |
+| 3 | Viewer error matrix | Typed `RelayError` + `DialOptions` (connect 10 s, io 15 s, viewer waits 45 s for host). `relay_error_matrix` tests against a real local relay assert the exact message for wrong token (tcp+ws), unreachable (refused, DNS), wrong path (HTTP 404), host offline (tcp+ws), timeouts (no answer, WS upgrade, TLS), self-signed WSS, missing saved token; each checks the token is absent from message, Display and Debug |
+| 4 | Reproducible exe | Found: cross-builds never embedded manifest/version (build.rs checked the build OS) — fixed. `--no-insert-timestamp`; `scripts/build-windows-release.sh` (fixed target dir because vendored OpenSSL bakes build paths into C strings, `--remap-path-prefix`, `--locked`). Two clean builds byte-identical (thin LTO `2121b8f7…`, fat LTO `0ec81b64…`). No local paths/user name in the exe. Documented in `scripts/sign-windows.md`; workflow uses the script. Not applied to SignPath |
+| 5 | Size | Profile already cu=1/strip/panic=abort; fat LTO in the release script: 13,021,184 → 12,457,472 B (−4.3 %). Next lever: rustls instead of vendored OpenSSL (not done) |
+| 6 | Review | Abacus (`QWEN3_8_FLASH_NEXT` — the valid id for Qwen3.8-Flash-Next; the `Qwen/…` form falls back to ROUTE_LLM per SEATS.md) ran twice, both timed out without findings (it read the diff then explored until the limit); stopped there. Independent Claude sub-agent review instead: 10 findings (3 low–medium), **all fixed** in bf90e83 |
+| 7 | Docs | SPEC §7.1 (what ships) + M6 row, STATUS, this file, deploy doc (limits, nginx `limit_conn`, relay upgrade note), sign-windows.md |
+
+Tests: workspace **150 passed**, 0 failed, 2 ignored. Clippy clean (Linux + Windows target). `scripts/relay-e2e.sh` OK; cross-machine e2e (host the21th → relay/viewer the20th) OK on bf90e83; new client also verified against the old bbe4338 relay (tcp + ws) — i.e. the relay currently behind www.petarpetkov.com keeps working.
+
+Commits: 688e1d5, 07ace8e, 0a7e864, cfb33d8, 69c5075, 4253dab, bf90e83 (+ docs).
+
+Notes for PO / Guardian:
+- `freedomdesk-relay-host.service` still runs the installed 5acb1a8 binary (deliberately not refreshed). Refreshing it to this branch gets the 45 s viewer-silence fix and relay re-registration: `install -m 0755` + restart, verify fingerprint `EQSY-…` re-registers.
+- The deployed the18th relay is pre-hardening. Upgrade steps are in `docs/deploy/desk-relay-the18th.md` (Guardian; not done here).
+
+**Exe for Petar (reproducible, unsigned):** `dist/windows/freedomdesk.exe` on the20th (gitignored), 12,461,568 B, sha256 `7971f7bd2232d0127acea6e1069955843e500a8e302077a8ac4a072ec647395e`, code at bf90e83, rustc 1.99.1, mingw-w64 GCC 13. Rebuild: `scripts/build-windows-release.sh --clean`.
+Doka-laptop checks are unchanged from Milestone 1 (saved token connect, AltGr, 125/150 % clicks), plus: `Get-Item freedomdesk.exe | % VersionInfo` shows FreedomDesk 0.1.0, and `icacls "$env:APPDATA\FreedomDesk\freedomdesk\config\relay-tokens"` lists only the user.
+
+## DONE_WINDOWS_HARDENING

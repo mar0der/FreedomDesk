@@ -49,6 +49,9 @@ WantedBy=multi-user.target
 
 ```nginx
 limit_req_zone $binary_remote_addr zone=fdrelay:10m rate=10r/s;
+# Per-client-IP connection cap: fd-relay sees every proxied peer as 127.0.0.1
+# and exempts loopback from its own per-IP cap, so nginx must enforce it.
+limit_conn_zone $binary_remote_addr zone=fdrelay_conn:10m;
 
 server {
     listen 443 ssl http2;
@@ -58,6 +61,7 @@ server {
 
     location /v1/relay {
         limit_req zone=fdrelay burst=30 nodelay;
+        limit_conn fdrelay_conn 16;
         proxy_pass http://127.0.0.1:47880;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
@@ -70,6 +74,18 @@ server {
 ```
 
 Clients use `wss://desk-relay.petarpetkov.com/v1/relay` (WebSocket path hits the upgrade handler on the same listener).
+
+## Relay limits (built in since 3 Dec 2026)
+
+Defaults suit a personal relay; override on the `ExecStart` line if needed:
+`--max-conns 256 --max-conns-per-ip 16 --max-wait-secs 3600 --idle-timeout-secs 900 --max-session-secs 43200`.
+Waiting peers get a keepalive every 25 s, so `proxy_read_timeout 3600s` is ample.
+Handshake timeout 10 s, control frame ≤ 1 KiB, WebSocket message ≤ 256 KiB.
+
+**Upgrading an already-running relay (Guardian):** relays built before 3 Dec send no
+keepalive; current clients handle that (a waiting host re-registers after 120 s of
+silence). Replace the binary with `install -m 0755` and restart the unit; hosts and
+viewers reconnect on their own. Check the journal shows no tokens.
 
 ## Firewall
 

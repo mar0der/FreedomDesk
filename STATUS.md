@@ -1,13 +1,14 @@
 # STATUS — FreedomDesk PO (the21th)
 
-_Last updated: 2026-12-01 — branch `windows-viewer-relay` (the20th, desk-win-builder Milestone 1)_
+_Last updated: 2026-12-03 — branch `windows-viewer-relay` (the20th, desk-win-builder Milestone 2)_
 
 ## Now (windows-viewer-relay @ the20th, Phase A)
-- **Windows viewer cross-build:** `freedomdesk.exe` via `x86_64-pc-windows-gnu` (viewer-only; host gated Linux). **PE subsystem Windows GUI** (double-click: no console; `build.rs` `-mwindows`, `--features console` for CONSOLE). Manifest asInvoker + PerMonitorV2 DPI.
+- **Windows viewer cross-build:** `freedomdesk.exe` via `x86_64-pc-windows-gnu` (viewer-only; host gated Linux). **PE subsystem Windows GUI** (double-click: no console; `build.rs` `-mwindows`, `--features console` for CONSOLE). Manifest asInvoker + PerMonitorV2 + version info — **actually embedded since 3 Dec** (before, cross-builds had no resources). Reproducible: `scripts/build-windows-release.sh`.
+- **Milestone 2 (3 Dec, hardening):** fd-relay limits (handshake 10 s, 1 KiB control frame, 64 KiB WS message, 256 conns / 16 per IP, keepalive, max wait 1 h, idle 15 min, max session 12 h, one waiting host + viewer and one active pair per session); WS client bridge fixed (ws:// stall, backpressure, graceful close); typed relay errors with tested user messages (wrong token, unreachable, host offline, TLS, timeout); host re-registers with backoff and ends silent sessions after 45 s; Windows user-only DACL on identity/relay-tokens; byte-identical reproducible exe, fat LTO 12.46 MB. Independent review: 10 findings, all fixed. Tests 150 (+2 ignored).
 - **Milestone 1 (1 Dec):** saved relay token per machine (masked editor field, `<config>/relay-tokens` 0600, `freedomdesk relay-token`), so a saved relay machine connects on double-click; `keyboard-polish` cherry-picked (AltGr/Option text, Ctrl+Alt+Del + Super buttons); high-DPI mapping unit tests; cross-machine relay e2e host the21th → relay/viewer the20th passed.
 - **GUI polish:** saved `relay://…` machines, friendly connect errors, **auto-reconnect with backoff** after unintended session drops (not after Disconnect).
 - **Agent + MCP:** `freedomdesk agent` / `freedomdesk mcp` merged from `agent-interface` (clipboard caps + relay addresses). See `docs/agent-interface.md`.
-- **fd-relay:** `fd-relay` / `freedomdesk relay` — pairing tokens, TCP + WebSocket, opaque splice. E2E `scripts/relay-e2e.sh` passed on the20th (ports 47882, DISPLAY).
+- **fd-relay:** `fd-relay` / `freedomdesk relay` — pairing tokens, TCP + WebSocket, opaque splice, hardened limits (SPEC §7.1). E2E `scripts/relay-e2e.sh` passed on the20th (ports 47882, DISPLAY).
 - **CLI:** `--relay` / `--relay-session` / `--relay-token` on host + view; saved address `relay://SESSION@host`.
 - **Deploy prep:** `docs/deploy/desk-relay-the18th.md` (nginx + systemd, **not deployed**).
 - **SignPath:** `scripts/sign-windows.md`, `.github/workflows/windows-viewer.yml` (`workflow_dispatch` only, **not pushed**).
