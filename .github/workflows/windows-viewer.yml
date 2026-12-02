@@ -14,9 +14,11 @@ jobs:
           targets: x86_64-pc-windows-gnu
       - name: mingw
         run: sudo apt-get update && sudo apt-get install -y mingw-w64
-      - name: build
-        run: cargo build --release --target x86_64-pc-windows-gnu -p freedomdesk
+      - name: build (reproducible, unsigned)
+        run: scripts/build-windows-release.sh --clean
       - uses: actions/upload-artifact@v4
         with:
-          name: freedomdesk-windows-gnu
-          path: target/x86_64-pc-windows-gnu/release/freedomdesk.exe
+          name: freedomdesk-windows-unsigned
+          path: |
+            dist/windows/freedomdesk.exe
+            dist/windows/freedomdesk.exe.sha256

@@ -1,28 +1,32 @@
-//! Windows: embed application manifest (asInvoker) and version info for signing-ready builds.
+//! Windows: embed application manifest (asInvoker, PerMonitorV2) and version
+//! info, for signing-ready builds.
+//!
+//! Build scripts run on the *build* machine, so this keys on the target
+//! (`CARGO_CFG_TARGET_OS`), not `cfg!(windows)`: a Linux → Windows (mingw)
+//! cross-build must embed the resources too (via x86_64-w64-mingw32-windres).
+
+use std::io::Write;
+use std::path::Path;
 
 fn main() {
-    let target = std::env::var("TARGET").unwrap_or_default();
+    println!("cargo:rerun-if-changed=build.rs");
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let console = std::env::var("CARGO_FEATURE_CONSOLE").is_ok();
-    if target.contains("windows") && !console {
+    if windows && !console {
         // mingw-gnu cross-builds ignore `#![windows_subsystem]`; link as GUI.
-        println!("cargo:rustc-link-arg=-mwindows");
+        println!("cargo:rustc-link-arg-bins=-mwindows");
     }
-    #[cfg(target_os = "windows")]
-    embed_manifest();
+    if windows && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        // Reproducible PE: no link-time timestamp in the header.
+        println!("cargo:rustc-link-arg-bins=-Wl,--no-insert-timestamp");
+    }
+    if windows {
+        embed_resources();
+    }
     println!("cargo:rustc-env=FD_VERSION={}", env!("CARGO_PKG_VERSION"));
 }
 
-#[cfg(target_os = "windows")]
-fn embed_manifest() {
-    use std::io::Write;
-    let out = std::env::var("OUT_DIR").unwrap();
-    let manifest = format!(
-        r#"{out}\freedomdesk.exe.manifest"#,
-        out = out
-    );
-    std::fs::write(
-        &manifest,
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity version="0.0.0.0" processorArchitecture="*" name="FreedomDesk.Viewer" type="win32"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -46,20 +50,28 @@ fn embed_manifest() {
     </windowsSettings>
   </application>
 </assembly>
-"#,
-    )
-    .unwrap();
-    let rc = format!(
-        r#"{out}\freedomdesk.rc"#,
-        out = out
-    );
+"#;
+
+fn embed_resources() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    let out = Path::new(&out);
+    let manifest = out.join("freedomdesk.exe.manifest");
+    std::fs::write(&manifest, MANIFEST).unwrap();
+
+    let ver = env!("CARGO_PKG_VERSION");
+    let nums: Vec<u16> = ver.split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
+    let (a, b, c) = (nums.first().copied().unwrap_or(0), nums.get(1).copied().unwrap_or(0), nums.get(2).copied().unwrap_or(0));
+
+    // windres wants forward slashes (or escaped backslashes) in paths.
+    let manifest_path = manifest.to_string_lossy().replace('\\', "/");
+    let rc = out.join("freedomdesk.rc");
     let mut f = std::fs::File::create(&rc).unwrap();
-    writeln!(f, r#"1 24 "{}""#, manifest.replace('\\', "\\\\")).unwrap();
-    writeln!(
+    write!(
         f,
-        r#"1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+        r#"1 24 "{manifest_path}"
+1 VERSIONINFO
+FILEVERSION {a},{b},{c},0
+PRODUCTVERSION {a},{b},{c},0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -72,20 +84,23 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "FreedomDesk"
       VALUE "FileDescription", "FreedomDesk Viewer"
-      VALUE "FileVersion", "0.1.0"
+      VALUE "FileVersion", "{ver}"
       VALUE "InternalName", "freedomdesk"
+      VALUE "LegalCopyright", "AGPL-3.0-only"
       VALUE "OriginalFilename", "freedomdesk.exe"
       VALUE "ProductName", "FreedomDesk"
-      VALUE "ProductVersion", "0.1.0"
+      VALUE "ProductVersion", "{ver}"
     END
   END
   BLOCK "VarFileInfo"
   BEGIN
     VALUE "Translation", 0x409, 1200
   END
-END"#
+END
+"#
     )
     .unwrap();
+    drop(f);
+    // Cross-builds use x86_64-w64-mingw32-windres (mingw-w64 package).
     embed_resource::compile(&rc, embed_resource::NONE);
-    println!("cargo:rerun-if-changed=build.rs");
 }
