@@ -83,8 +83,9 @@ Waiting peers get a keepalive every 25 s, so `proxy_read_timeout 3600s` is ample
 Handshake timeout 10 s, control frame ≤ 1 KiB, WebSocket message ≤ 256 KiB.
 
 **Upgrading an already-running relay (Guardian):** relays built before 3 Dec send no
-keepalive; current clients handle that (a waiting host re-registers after 120 s of
-silence). Replace the binary with `install -m 0755` and restart the unit; hosts and
+keepalive; current clients (324bbc9+) handle that without churn: they apply the 120 s
+silence rule only once a relay has sent a second WaitPeer, and use TCP keepalive
+otherwise. Upgrading is still recommended (dead-link detection, limits). Replace the binary with `install -m 0755` and restart the unit; hosts and
 viewers reconnect on their own. Check the journal shows no tokens.
 
 ## Firewall

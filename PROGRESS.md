@@ -144,3 +144,19 @@ Scope: `~/Developer/_po/desk/builders/win.md` → "PO, 3 Dec 2026 ~03:10". Local
 **Exe for Petar:** `dist/windows/freedomdesk.exe` (the20th, gitignored), 8,551,936 B, sha256 `a831248e436af0350003605e895206e00c89319bcb7db04bc450bd7d30b8fea1`, code at 499386b, unsigned. This is the first build that should start on a stock Windows laptop (earlier ones needed libstdc++-6.dll). Petar's checks: double-click starts with no "DLL missing" error; then the Milestone 1/2 checks.
 
 ## DONE_M3_ROBUSTNESS
+
+---
+
+# Relay back-compat (the20th, 3 Dec 2026 06:30–07:00)
+
+Scope: `win.md` → "PO, 3 Dec 2026 ~06:30". Fix on our side only; nothing on the18th; no push.
+
+- **Cause:** since the 03:07 refresh a waiting host treated 120 s of relay silence as a dead link; the the18th relay (bbe4338) sends nothing while a peer waits → re-register every ~2 min, with a short gap a viewer could hit.
+- **Fix (324bbc9):** the silence timeout applies only once the relay has proved it sends keepalives (a second WaitPeer); against older relays a waiting host just waits, and TCP keepalive (60 s idle / 15 s interval, socket2) on every relay socket detects dead paths with any relay version. No protocol change. Host `VIEWER_SILENCE` 45 → 20 s, because old relays don't pass an unclean viewer drop to the host and 45 s raced the viewer's 45 s relay wait (test asserts silence ≤ half the viewer wait).
+- **Tests:** fake legacy relay (silence ≠ death; close ends the wait), fake keepalive relay that goes silent (detected), host-loop churn checks with viewers dialing at arbitrary moments against the current relay (normal suite) and against a **real bbe4338 relay** built in a scratch worktree (`FD_OLD_RELAY_BIN`, ignored test): 60 s ws + 30 s tcp with a 1 s threshold (≈ 90 threshold windows), zero idle re-registrations, every viewer connected.
+- **Version matrix (real binaries, `relay-e2e.sh` with RELAY_BIN/HOST_BIN/VIEW_BIN):** OK for relay O/host O/viewer O tcp; relay N/host O/viewer N tcp; relay N/host O/viewer O tcp; relay O/host N/viewer O tcp; relay O/host N/viewer N ws; relay N/host N/viewer N tcp+ws. Fails only for **old hosts on plain ws://, even against the old relay** — the pre-existing bbe4338 ws:// bridge bug fixed in M2; production uses wss://, which bbe4338 handled separately. (A first matrix run was disturbed by the20th's X session briefly changing, 06:43–06:49; rerun after.)
+- **Installed service:** `~/.local/opt/freedomdesk/bin/freedomdesk` = 324bbc9 (rollback copies `freedomdesk.9a16a42`, `freedomdesk.5acb1a8`; same for fd-relay, binary only). Restarted 06:44:30: same fingerprint `EQSY-…-J5PO`, registered, :443 ESTABLISHED; **0 re-registrations in the following 10 min 22 s** (was one every ~2 min).
+- **Windows exe:** `dist/windows/freedomdesk.exe` rebuilt with the script: 8,552,448 B, sha256 `ad8740a8a9f987840db942ba763643dc3a08ffcedb3edbd0678bb8d814b3e8fc`, two clean builds identical, system-DLL check passed.
+- Workspace tests 178 + ignored (old-relay, network, long-run); clippy clean.
+
+## DONE_RELAY_COMPAT
