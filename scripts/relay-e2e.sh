@@ -13,6 +13,12 @@ if [[ ! -x "$BIN/fd-relay" ]] || [[ ! -x "$BIN/freedomdesk" ]]; then
   BIN="$ROOT/target/debug"
 fi
 
+# Mix versions for compatibility runs (e.g. an old relay or old host):
+RELAY_BIN="${RELAY_BIN:-$BIN/fd-relay}"
+HOST_BIN="${HOST_BIN:-$BIN/freedomdesk}"
+VIEW_BIN="${VIEW_BIN:-$BIN/freedomdesk}"
+SCHEME="${SCHEME:-tcp}"          # tcp | ws
+TOKEN_MODE="${TOKEN_MODE:-saved}" # saved (relay-token store) | file (--relay-token-file, works with old viewers)
 RELAY_PORT="${RELAY_PORT:-47882}"
 HOST_PORT="${HOST_PORT:-47883}"
 SESSION="e2e-test"
@@ -23,24 +29,31 @@ CFG_VIEW=$(mktemp -d)
 trap 'rm -rf "$CFG_HOST" "$CFG_VIEW"; kill $(jobs -p) 2>/dev/null || true' EXIT
 
 echo "=== fd-relay on 127.0.0.1:$RELAY_PORT ==="
-"$BIN/fd-relay" --listen "127.0.0.1:$RELAY_PORT" \
+"$RELAY_BIN" --listen "127.0.0.1:$RELAY_PORT" \
   --pair "${SESSION}:${HTOK}:${VTOK}" &
 sleep 0.3
 
 echo "=== viewer id (for host unattended list) ==="
-VIEW_FP=$("$BIN/freedomdesk" --config-dir "$CFG_VIEW" id 2>/dev/null | awk '/Device fingerprint/{print $NF}')
-HOST_FP=$("$BIN/freedomdesk" --config-dir "$CFG_HOST" id 2>/dev/null | awk '/Device fingerprint/{print $NF}')
+VIEW_FP=$("$VIEW_BIN" --config-dir "$CFG_VIEW" id 2>/dev/null | awk '/Device fingerprint/{print $NF}')
+HOST_FP=$("$HOST_BIN" --config-dir "$CFG_HOST" id 2>/dev/null | awk '/Device fingerprint/{print $NF}')
 
 echo "=== host (relay outbound) ==="
-"$BIN/freedomdesk" --config-dir "$CFG_HOST" host --once --unattended-viewer "$VIEW_FP" \
-  --relay "tcp://127.0.0.1:$RELAY_PORT" --relay-session "$SESSION" --relay-token "$HTOK" &
+if [[ "$SCHEME" == ws ]]; then URL="ws://127.0.0.1:$RELAY_PORT/v1/relay"; else URL="tcp://127.0.0.1:$RELAY_PORT"; fi
+"$HOST_BIN" --config-dir "$CFG_HOST" host --once --unattended-viewer "$VIEW_FP" \
+  --relay "$URL" --relay-session "$SESSION" --relay-token "$HTOK" &
 sleep 0.5
 
 echo "=== viewer via relay (headless) ==="
-# Viewer uses the saved per-machine token (GUI path), no --relay-token flag.
-ADDR="relay://${SESSION}@127.0.0.1:${RELAY_PORT}"
-printf '%s\n' "$VTOK" | "$BIN/freedomdesk" --config-dir "$CFG_VIEW" relay-token "$ADDR" --stdin
-"$BIN/freedomdesk" --config-dir "$CFG_VIEW" view "$ADDR" \
+ADDR="relay://${SESSION}@${URL}"
+TOKEN_ARGS=()
+if [[ "$TOKEN_MODE" == saved ]]; then
+  # The saved per-machine token (GUI path), no --relay-token flag.
+  printf '%s\n' "$VTOK" | "$VIEW_BIN" --config-dir "$CFG_VIEW" relay-token "$ADDR" --stdin
+else
+  ( umask 077; printf '%s\n' "$VTOK" > "$CFG_VIEW/relay.token" )
+  TOKEN_ARGS=(--relay-token-file "$CFG_VIEW/relay.token")
+fi
+"$VIEW_BIN" --config-dir "$CFG_VIEW" view "$ADDR" "${TOKEN_ARGS[@]}" \
   --expect-fingerprint "$HOST_FP" --trust-new --headless --frames 3 --seconds 15
 
 echo "OK: relay e2e passed"

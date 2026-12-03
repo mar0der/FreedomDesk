@@ -62,17 +62,33 @@ pub struct DialOptions {
     /// Give up when the other side has not joined within this long
     /// (viewers); None waits as long as the relay allows (hosts).
     pub peer_wait: Option<Duration>,
+    /// While waiting, treat this much relay silence as a dead link — but only
+    /// once the relay has shown it sends keepalives (a second WaitPeer).
+    /// Relays from before keepalives (e.g. bbe4338) stay silent while a peer
+    /// waits; for them only TCP keepalive (and the relay closing) ends a wait,
+    /// so a waiting host does not churn re-registrations.
+    pub wait_silence: Duration,
 }
 
 impl Default for DialOptions {
     fn default() -> Self {
-        Self { connect_timeout: Duration::from_secs(10), io_timeout: Duration::from_secs(15), peer_wait: None }
+        Self { connect_timeout: Duration::from_secs(10), io_timeout: Duration::from_secs(15), peer_wait: None, wait_silence: WAIT_SILENCE }
     }
 }
 
 /// While waiting for the peer, how long without any relay message (current
 /// relays send a keepalive every 25 s) before the link is treated as dead.
-const WAIT_SILENCE: Duration = Duration::from_secs(120);
+pub const WAIT_SILENCE: Duration = Duration::from_secs(120);
+
+/// TCP keepalive on relay sockets: notices a dead network path with any relay
+/// version (no protocol involvement). First probe after 60 s idle, then every
+/// 15 s; the OS gives up after its retry count (~2-3 min).
+fn enable_tcp_keepalive(s: &TcpStream) {
+    let ka = socket2::TcpKeepalive::new().with_time(Duration::from_secs(60)).with_interval(Duration::from_secs(15));
+    if let Err(e) = socket2::SockRef::from(s).set_tcp_keepalive(&ka) {
+        log::debug!("relay: TCP keepalive not set: {e}");
+    }
+}
 
 /// Connect to `relay_url` (`ws://`, `wss://`, or bare `tcp://host:port` for tests).
 /// After pairing, spawns a bridge thread and returns the local end of a TcpStream pair.
@@ -102,6 +118,7 @@ fn connect_tcp(host: &str, port: u16, o: &DialOptions) -> Result<TcpStream> {
         match TcpStream::connect_timeout(&a, o.connect_timeout) {
             Ok(s) => {
                 s.set_nodelay(true)?;
+                enable_tcp_keepalive(&s);
                 s.set_read_timeout(Some(o.io_timeout))?;
                 s.set_write_timeout(Some(Duration::from_secs(30)))?;
                 return Ok(s);
@@ -129,17 +146,28 @@ struct JoinClock {
     start: std::time::Instant,
     replied: bool,
     peer_wait: Option<Duration>,
+    wait_silence: Duration,
+    /// WaitPeer messages seen; a second one means the relay sends keepalives.
+    waits: u32,
 }
 
 impl JoinClock {
     fn new(o: &DialOptions) -> Self {
-        Self { start: std::time::Instant::now(), replied: false, peer_wait: o.peer_wait }
+        Self { start: std::time::Instant::now(), replied: false, peer_wait: o.peer_wait, wait_silence: o.wait_silence, waits: 0 }
     }
-    /// Read timeout to use once the relay has replied.
-    fn wait_timeout(&self) -> Duration {
+    fn saw_wait(&mut self) {
+        self.waits = self.waits.saturating_add(1);
+    }
+    fn relay_keepalives(&self) -> bool {
+        self.waits >= 2
+    }
+    /// Read timeout to use once the relay has replied (None = block; the
+    /// relay is pre-keepalive and only TCP keepalive / a close ends the wait).
+    fn wait_timeout(&self) -> Option<Duration> {
         match self.peer_wait {
-            Some(w) => w.saturating_sub(self.start.elapsed()).clamp(Duration::from_millis(50), WAIT_SILENCE),
-            None => WAIT_SILENCE,
+            Some(w) => Some(w.saturating_sub(self.start.elapsed()).clamp(Duration::from_millis(50), self.wait_silence)),
+            None if self.relay_keepalives() => Some(self.wait_silence),
+            None => None,
         }
     }
     fn waited_out(&self) -> bool {
@@ -195,10 +223,11 @@ fn tcp_dial(url: &Url, role: Role, session_id: &str, token: &str, o: &DialOption
         clock.replied = true;
         match msg {
             ServerMsg::WaitPeer => {
+                clock.saw_wait();
                 if clock.waited_out() {
                     return Err(RelayError::PeerOffline.into());
                 }
-                stream.set_read_timeout(Some(clock.wait_timeout()))?;
+                stream.set_read_timeout(clock.wait_timeout())?;
             }
             ServerMsg::Ready => break,
             ServerMsg::Error { message } => return Err(server_error(&message)),
@@ -410,10 +439,11 @@ fn ws_join_loop<S: Read + Write + RawTcp + Send + 'static>(
         clock.replied = true;
         match reply {
             ServerMsg::WaitPeer => {
+                clock.saw_wait();
                 if clock.waited_out() {
                     return Err(RelayError::PeerOffline.into());
                 }
-                ws.get_ref().raw_tcp().set_read_timeout(Some(clock.wait_timeout()))?;
+                ws.get_ref().raw_tcp().set_read_timeout(clock.wait_timeout())?;
             }
             ServerMsg::Ready => {
                 let (client, server) = loopback_pair()?;

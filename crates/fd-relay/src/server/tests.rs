@@ -480,3 +480,149 @@ fn fuzz_live_relay_inputs() {
         assert!(matches!(recv(&mut v).await, Some(ServerMsg::Ready)));
     });
 }
+
+// ------------------------------------------------------------ relay back-compat
+
+/// A fake relay: accepts one client, answers its Join with `waits` WaitPeer
+/// messages, then stays silent until `hold` elapses and closes.
+fn fake_relay(waits: usize, hold: Duration) -> SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut len = [0u8; 4];
+        s.read_exact(&mut len).unwrap();
+        let mut b = vec![0u8; u32::from_be_bytes(len) as usize];
+        s.read_exact(&mut b).unwrap();
+        for _ in 0..waits {
+            let p = encode_ctrl(&ServerMsg::WaitPeer).unwrap();
+            s.write_all(&(p.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(&p).unwrap();
+        }
+        std::thread::sleep(hold);
+    });
+    addr
+}
+
+fn host_opts(silence_ms: u64) -> crate::client::DialOptions {
+    crate::client::DialOptions { wait_silence: Duration::from_millis(silence_ms), ..Default::default() }
+}
+
+#[test]
+fn legacy_relay_silence_is_not_a_dead_link() {
+    // bbe4338-style relay: one WaitPeer, then nothing while the host waits.
+    let addr = fake_relay(1, Duration::from_millis(2500));
+    let t = Instant::now();
+    let r = crate::client::dial_relay_opts(&format!("tcp://{addr}"), Role::Host, "s1", HT, &host_opts(300));
+    // It must wait (>> 300 ms of silence) and only end when the relay closes.
+    assert!(t.elapsed() >= Duration::from_millis(2300), "gave up after {:?}", t.elapsed());
+    let e = r.expect_err("relay closed");
+    let re = e.downcast_ref::<crate::client::RelayError>().cloned();
+    assert!(matches!(re, Some(crate::client::RelayError::Protocol(_))), "{e:#}");
+}
+
+#[test]
+fn keepalive_relay_going_silent_is_detected() {
+    // A relay that sent keepalives and then stopped: dead link.
+    let addr = fake_relay(2, Duration::from_secs(10));
+    let t = Instant::now();
+    let r = crate::client::dial_relay_opts(&format!("tcp://{addr}"), Role::Host, "s1", HT, &host_opts(400));
+    assert!(t.elapsed() < Duration::from_secs(3), "took {:?}", t.elapsed());
+    let e = r.expect_err("must time out");
+    assert_eq!(e.downcast_ref::<crate::client::RelayError>(), Some(&crate::client::RelayError::Timeout("relay went silent")));
+}
+
+/// Host loop as freedomdesk runs it: register, serve one session (until the
+/// viewer closes), register again. Viewers dial at arbitrary moments. Counts
+/// registrations: with no churn there is exactly one per session plus one.
+fn churn_check(relay_url: &str, run: Duration, silence: Duration) {
+    use std::sync::atomic::AtomicBool;
+    let stop = Arc::new(AtomicBool::new(false));
+    let regs = Arc::new(AtomicUsize::new(0));
+    let host = {
+        let (url, stop, regs) = (relay_url.to_string(), stop.clone(), regs.clone());
+        std::thread::spawn(move || {
+            let o = crate::client::DialOptions { wait_silence: silence, ..Default::default() };
+            while !stop.load(Ordering::SeqCst) {
+                regs.fetch_add(1, Ordering::SeqCst);
+                match crate::client::dial_relay_opts(&url, Role::Host, "s1", HT, &o) {
+                    Ok(mut s) => {
+                        // Echo until the viewer leaves. Like the real host
+                        // (VIEWER_SILENCE), silence also ends the session: old
+                        // relays do not pass a viewer's close on to the host.
+                        s.set_read_timeout(Some(silence)).unwrap();
+                        let mut b = [0u8; 64];
+                        while let Ok(n) = s.read(&mut b) {
+                            if n == 0 || s.write_all(&b[..n]).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => panic!("host registration failed: {e:#}"),
+                }
+            }
+        })
+    };
+    let start = Instant::now();
+    let mut sessions = 0;
+    let mut i = 0u64;
+    while start.elapsed() < run {
+        // Pseudo-random gaps, some shorter and some longer than `silence`.
+        i += 1;
+        std::thread::sleep(silence.mul_f64(((i * 7919) % 23) as f64 / 10.0));
+        let o = crate::client::DialOptions { peer_wait: Some(Duration::from_secs(5)), ..Default::default() };
+        let mut v = crate::client::dial_relay_opts(relay_url, Role::Viewer, "s1", VT, &o)
+            .unwrap_or_else(|e| panic!("viewer {i} at {:?} could not connect: {e:#}", start.elapsed()));
+        v.write_all(b"ping").unwrap();
+        let mut b = [0u8; 4];
+        v.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        v.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"ping");
+        drop(v);
+        sessions += 1;
+        std::thread::sleep(Duration::from_millis(200)); // let the host re-register
+    }
+    // Idle stretch with no viewers: no re-registration may happen. (First let
+    // the host notice the last viewer is gone: up to `silence` on old relays.)
+    std::thread::sleep(silence.mul_f64(1.5));
+    let idle_regs = regs.load(Ordering::SeqCst);
+    std::thread::sleep(silence * 4);
+    assert_eq!(regs.load(Ordering::SeqCst), idle_regs, "host re-registered while idle (churn)");
+    assert_eq!(idle_regs, sessions + 1, "registrations {idle_regs} for {sessions} sessions");
+    stop.store(true, Ordering::SeqCst);
+    // Unblock the waiting host with one last viewer.
+    let o = crate::client::DialOptions { peer_wait: Some(Duration::from_secs(5)), ..Default::default() };
+    drop(crate::client::dial_relay_opts(relay_url, Role::Viewer, "s1", VT, &o));
+    let _ = host.join();
+}
+
+#[test]
+fn no_churn_with_current_relay() {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let addr = rt.block_on(start(Limits { keepalive: Duration::from_millis(100), ..quick() }));
+    churn_check(&format!("ws://{addr}/v1/relay"), Duration::from_secs(4), Duration::from_millis(500));
+    churn_check(&format!("tcp://{addr}"), Duration::from_secs(2), Duration::from_millis(500));
+}
+
+/// Against a real pre-keepalive relay binary (built from bbe4338):
+/// `FD_OLD_RELAY_BIN=/path/to/fd-relay cargo test -p fd-relay old_relay -- --ignored`
+#[test]
+#[ignore = "needs FD_OLD_RELAY_BIN"]
+fn no_churn_with_old_relay() {
+    let bin = std::env::var("FD_OLD_RELAY_BIN").expect("FD_OLD_RELAY_BIN");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = std::process::Command::new(bin)
+        .args(["--listen", &format!("127.0.0.1:{port}"), "--pair", &format!("s1:{HT}:{VT}")])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let secs: u64 = std::env::var("FD_OLD_RELAY_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+    let r = std::panic::catch_unwind(|| {
+        churn_check(&format!("ws://127.0.0.1:{port}/v1/relay"), Duration::from_secs(secs), Duration::from_secs(1));
+        churn_check(&format!("tcp://127.0.0.1:{port}"), Duration::from_secs(secs / 2), Duration::from_secs(1));
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    r.unwrap();
+}

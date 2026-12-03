@@ -98,7 +98,10 @@ const HELLO_MAX: usize = 4096;
 /// How long an IP must wait for another consent prompt after a Deny/timeout.
 const PROMPT_COOLDOWN: Duration = Duration::from_secs(60);
 /// End a session when the viewer sends nothing (not even its 1 s Ping) this long.
-const VIEWER_SILENCE: Duration = Duration::from_secs(45);
+/// Must stay well below the viewer's relay wait (45 s, `relay::VIEWER_PEER_WAIT`):
+/// old relays do not pass an unclean viewer drop on to the host, so this is
+/// what frees the host to re-register for the reconnecting viewer.
+const VIEWER_SILENCE: Duration = Duration::from_secs(20);
 
 pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
     if !cfg!(target_os = "linux") {
@@ -1141,6 +1144,11 @@ mod tests {
         let lan: std::net::SocketAddr = "100.64.0.9:5000".parse().unwrap();
         assert_ne!(super::cooldown_key(&lo, "AAAA-BBBB"), super::cooldown_key(&lo, "CCCC-DDDD"));
         assert_eq!(super::cooldown_key(&lan, "AAAA-BBBB"), super::cooldown_key(&lan, "CCCC-DDDD"));
+    }
+
+    #[test]
+    fn viewer_silence_below_viewer_relay_wait() {
+        assert!(super::VIEWER_SILENCE * 2 <= crate::relay::VIEWER_PEER_WAIT);
     }
 
     #[test]
