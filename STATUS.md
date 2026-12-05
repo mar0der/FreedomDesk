@@ -1,6 +1,6 @@
 # STATUS — FreedomDesk PO (the21th)
 
-_Last updated: 2026-12-03 — branch `windows-viewer-relay` (the20th, desk-win-builder Milestone 3)_
+_Last updated: 2026-12-05 — branch `windows-viewer-relay` (the20th, desk-win-builder)_
 
 ## Now (windows-viewer-relay @ the20th, Phase A)
 - **Windows viewer cross-build:** `freedomdesk.exe` via `x86_64-pc-windows-gnu` (viewer-only; host gated Linux). **PE subsystem Windows GUI** (double-click: no console; `build.rs` `-mwindows`, `--features console` for CONSOLE). Manifest asInvoker + PerMonitorV2 + version info — **actually embedded since 3 Dec** (before, cross-builds had no resources). Reproducible: `scripts/build-windows-release.sh`.
@@ -59,9 +59,11 @@ No merge to main, tag or release without Petar's OK. Decisions: outbox/DECISIONS
 
 ## Known gaps
 - the20th streams ~0.2-1 fps while its TV is off (no lit output; no EDID pin by design).
-- Session change (greeter ↔ desktop) drops the viewer; reconnect by hand until H2 (auto-reconnect).
-- macOS Option / Windows AltGr typing: fixed in `keyboard-polish`, needs a real-keyboard check (egui-winit may still drop AltGr Text on Windows). Consent dialog not killed if the viewer leaves.
+- Session change (greeter ↔ desktop) ends the session; the GUI viewer now **auto-reconnects with backoff** (Phase A). Following the session without a reconnect is H2 (not started: needs greeter/desktop switching on a test machine).
+- Windows AltGr / macOS Option typing and the Ctrl+Alt+Del / Super buttons are on this branch (`keyboard-polish`, M1); still need a real-keyboard check on Windows (Doka laptop test).
+- Consent dialog now closes when the viewer leaves (M3, d4d7a7e).
 - .app is not notarised: first launch needs `xattr -dr com.apple.quarantine` or "Open Anyway".
+- The the18th relay is pre-hardening (no keepalive); current clients cope (relay-compat, 324bbc9). Upgrade steps: `docs/deploy/desk-relay-the18th.md` (Petar/Guardian).
 
 ## Notes
 - Do not disturb `freedomoffice-claude` or `the21th-claude`.
