@@ -366,7 +366,7 @@ Full research and design: [`docs/design/headless-login-agents.md`](docs/design/h
 |---|-----------|--------------------------|
 | H1 | Headless X11 display + Linux greeter/lock | the21th with TV unplugged boots to a GDM greeter visible and usable from the viewer; lock/unlock and a polkit prompt answered remotely; same on the20th |
 | H2 | Root daemon + per-session agent | greeter → login → logout with no manual reconnect; survives reboot; fuzzed pre-auth |
-| H3 | Scoped permissions + kill/revoke | view-only key can't inject; no-`login` key can't see the greeter; kill < 1 s |
+| H3 | Scoped permissions + kill/revoke | view-only key can't inject; no-`login` key can't see the greeter; kill < 1 s — **done on `windows-viewer-relay` (Dec 2026)**: `authorized_viewers` v2 (strict, fail closed, v1 compatible), host enforcement + per-session watcher, `authorize --scope/--kind/--until/--list`, `revoke`, `kill [--hold/--clear]`; Xvfb integration tests (revoke ≈ 0.1 s, kill ≈ 0.03–0.15 s). Not yet adopted by the live services. |
 | H4 | Agent access (MCP + CLI) | Claude Code on the20th drives a terminal on the21th via `freedomdesk mcp`; indicator + per-action audit |
 | H5 | Wayland decision + implementation | spike report, then chosen backend before any box moves to 26.04 |
 | H6 | macOS headless host (with M7) | Mac mini on a dummy plug: login window, lock screen, admin prompt usable remotely; provisioning checklist |
