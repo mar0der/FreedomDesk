@@ -58,7 +58,7 @@ impl ClipboardBackend for SystemClipboard {
 /// Capability bits the viewer offers in `Hello`.
 pub fn viewer_offer(enabled: bool) -> u32 {
     if enabled {
-        caps::KNOWN
+        caps::CLIPBOARD
     } else {
         0
     }
@@ -70,7 +70,7 @@ pub fn viewer_offer(enabled: bool) -> u32 {
 pub fn host_negotiate(hello_caps: u32, enabled: bool, can_inject: bool) -> u32 {
     let offer = match (enabled, can_inject) {
         (false, _) => 0,
-        (true, true) => caps::KNOWN,
+        (true, true) => caps::CLIPBOARD,
         (true, false) => caps::CLIPBOARD_TO_VIEWER,
     };
     caps::negotiate(hello_caps, offer)
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn session_negotiation_matrix() {
-        let all = caps::KNOWN;
+        let all = caps::CLIPBOARD;
         // old viewer (caps 0) or host without --clipboard: nothing, in every combination
         assert_eq!(host_negotiate(0, true, true), 0);
         assert_eq!(host_negotiate(viewer_offer(true), false, true), 0);

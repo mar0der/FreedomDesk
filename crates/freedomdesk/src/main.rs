@@ -21,6 +21,7 @@ mod launcher;
 mod mcp;
 mod netpolicy;
 mod relay;
+mod session_kind;
 #[cfg(target_os = "linux")]
 mod service;
 mod viewer;
@@ -55,8 +56,13 @@ enum Cmd {
     Host(host::HostArgs),
     /// Connect to a host and view/control it.
     View(viewer::ViewArgs),
-    /// Allow a viewer to connect to this host without a consent prompt (unattended).
+    /// Allow a viewer or agent key to connect without a consent prompt, with
+    /// scopes (view, control, login) and an optional expiry. `--list` shows them.
     Authorize(authorized::AuthorizeArgs),
+    /// Revoke a key on this host: refused from now on, live sessions end at once.
+    Revoke(authorized::RevokeArgs),
+    /// End every session on this host now (`--hold`: refuse new ones until `--clear`).
+    Kill(authorized::KillArgs),
     /// Computer control for AI agents: one-shot commands that print JSON.
     Agent(agent::AgentArgs),
     /// Run an MCP (Model Context Protocol) server on stdio for AI agents.
@@ -133,6 +139,8 @@ fn main() -> Result<()> {
         Cmd::Host(a) => host::run(&dir, a),
         Cmd::View(a) => viewer::run(&dir, a),
         Cmd::Authorize(a) => authorized::run(&dir, a),
+        Cmd::Revoke(a) => authorized::revoke(&dir, a),
+        Cmd::Kill(a) => authorized::kill(&dir, a),
         Cmd::Agent(a) => std::process::exit(agent::run(&dir, a)),
         Cmd::Mcp => mcp::run(&dir),
         Cmd::Relay { listen, pair, pairing_file, limits } => run_relay(listen, pair, pairing_file, limits),

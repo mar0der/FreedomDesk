@@ -368,14 +368,20 @@ fn do_execute(t: &Target, a: &Action) -> Result<Output> {
             let mut j = live.info();
             j["rtt_ms"] = json!(rtt.map(|r| (r * 10.0).round() / 10.0));
             j["frame_received"] = json!(first.is_some());
-            // The protocol carries neither "lock screen" nor "view-only". Say so, do not guess.
+            // Hosts since H3 say when a session is view-only; older hosts say nothing.
             j["login_or_lock_screen"] = json!("unknown");
-            j["input_accepted"] = json!("unknown");
-            j["note"] = json!("lock/login screen and view-only mode are not reported by the protocol; take a screenshot to see");
+            if live.view_only {
+                j["input_accepted"] = json!(false);
+                j["note"] = json!("the host granted this key view-only access (no 'control' scope): input and clipboard writes are refused");
+            } else {
+                j["input_accepted"] = json!("unknown");
+                j["note"] = json!("a host refuses a key without 'login' at its login/lock screen; older hosts do not report view-only mode, take a screenshot to see");
+            }
             Ok(Output { json: j, png: None })
         }
         Action::Click { host, x, y, button, double } => {
             let live = Live::connect(t, host, false)?;
+            live.require_control()?;
             let (w, h) = live.frame_dims(t.timeout);
             if *x >= w || *y >= h {
                 bail!("coordinates ({x},{y}) outside the {w}x{h} screenshot area");
@@ -401,6 +407,7 @@ fn do_execute(t: &Target, a: &Action) -> Result<Output> {
                 bail!("text longer than {MAX_TYPE_CHARS} characters; split it up");
             }
             let live = Live::connect(t, host, false)?;
+            live.require_control()?;
             for ch in text.chars() {
                 // Re-checked per character so the kill switch stops a long paste mid-way.
                 guard(t, a).map_err(|e| anyhow!("{e:#} (stopped after partial input)"))?;
@@ -418,6 +425,7 @@ fn do_execute(t: &Target, a: &Action) -> Result<Output> {
         Action::Key { host, combo } => {
             let c = parse_combo(combo)?;
             let live = Live::connect(t, host, false)?;
+            live.require_control()?;
             guard(t, a)?;
             for m in &c.mods {
                 live.send(ViewerMsg::Input(InputEvent::Key { keysym: *m, down: true }))?;
@@ -451,6 +459,7 @@ fn do_execute(t: &Target, a: &Action) -> Result<Output> {
                 bail!("clipboard text rejected (empty, over {} bytes, or only control characters)", fd_proto::CLIPBOARD_MAX_BYTES);
             };
             let live = Live::connect(t, host, true)?;
+            live.require_control()?;
             if live.caps & caps::CLIPBOARD_TO_HOST == 0 {
                 bail!("host did not negotiate clipboard sync to the host (needs --clipboard on the host, and not --view-only)");
             }
@@ -627,6 +636,8 @@ pub struct Live {
     screen: (u32, u32),
     video: (u32, u32),
     pub caps: u32,
+    /// The host granted view only: input would be dropped there.
+    view_only: bool,
 }
 
 impl Live {
@@ -642,6 +653,7 @@ impl Live {
         let conn = viewer::connect(t.dir, &opts, &mut AgentUi { allow: t.allow.clone() })?;
         let (host_name, fingerprint) = (conn.host_name.clone(), conn.host_fingerprint.clone());
         let (screen, video, caps) = (conn.screen_size(), conn.video_size(), conn.clipboard_caps());
+        let view_only = conn.view_only();
         let (mut reader, writer) = conn.into_parts();
         let shutdown = writer.shutdown_handle()?;
         let (tx, rx) = mpsc::channel::<ViewerMsg>();
@@ -702,7 +714,16 @@ impl Live {
             screen,
             video,
             caps,
+            view_only,
         })
+    }
+
+    /// Input tools fail clearly instead of "succeeding" into a host that drops them.
+    fn require_control(&self) -> Result<()> {
+        if self.view_only {
+            bail!("the host granted this key view-only access (no 'control' scope); input is not allowed");
+        }
+        Ok(())
     }
 
     fn info(&self) -> Value {

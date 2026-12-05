@@ -125,6 +125,10 @@ fn start_host(exe: &Path, dir: &Path, c: &Console, extra: &[String], key: &str) 
         .arg("--identity-stdin")
         .arg("--audit-log")
         .arg("-")
+        // For the `login` scope: is this the greeter, and which session to
+        // ask loginctl about for the lock state.
+        .arg(format!("--console-class={}", c.class))
+        .arg(format!("--console-session={}", c.session))
         .args(extra)
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")

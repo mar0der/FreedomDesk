@@ -54,7 +54,7 @@ fn serve(stream: std::net::TcpStream, id: &Identity, clipboard: bool, seen: &See
     let ViewerMsg::Hello { viewer_name, caps: want, .. } = fd_proto::decode_viewer(&sess.reader.recv()?)? else { anyhow::bail!("no hello") };
     seen.hellos.lock().unwrap().push((viewer_name, want));
     std::thread::sleep(Duration::from_millis(delay_ms.load(std::sync::atomic::Ordering::SeqCst)));
-    let negotiated = caps::negotiate(want, if clipboard { caps::KNOWN } else { 0 });
+    let negotiated = caps::negotiate(want, if clipboard { caps::CLIPBOARD } else { 0 });
     let send = |w: &mut fd_crypto::SecureWriter, m: &HostMsg| w.send(&fd_proto::encode(m).unwrap());
     send(&mut sess.writer, &HostMsg::Welcome { protocol: PROTOCOL_VERSION, host_name: "fakehost".into(), screen_width: W, screen_height: H, video_width: W, video_height: H, caps: negotiated })?;
     // A solid red picture through the real H.264 encoder.
@@ -125,7 +125,8 @@ fn agent_against_a_loopback_host() {
     let mid = ((H / 2 * W + W / 2) * 3) as usize;
     assert!(buf[mid] > 150 && buf[mid + 1] < 90 && buf[mid + 2] < 90, "centre pixel {:?} is not red", &buf[mid..mid + 3]);
     // The screenshot call offered no clipboard.
-    assert_eq!(host.seen.hellos.lock().unwrap()[0].1, 0);
+    assert_eq!(host.seen.hellos.lock().unwrap()[0].1 & caps::CLIPBOARD, 0);
+    assert_ne!(host.seen.hellos.lock().unwrap()[0].1 & caps::VIEW_ONLY, 0, "viewers announce they understand view-only");
 
     // 4. machines lists the pin, no network needed.
     let m = agent::execute(&target(&dir, None, None), &Action::Machines).unwrap();

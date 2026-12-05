@@ -62,6 +62,8 @@ pub struct Connected {
     screen_size: (u32, u32),
     /// Clipboard capability bits both sides agreed on (0 = no clipboard sync).
     clipboard_caps: u32,
+    /// Host granted view only (no `control` scope or `--view-only`).
+    view_only: bool,
 }
 
 impl Connected {
@@ -74,6 +76,10 @@ impl Connected {
     }
     pub(crate) fn clipboard_caps(&self) -> u32 {
         self.clipboard_caps
+    }
+    /// The host said this session is view-only (input and clipboard writes are dropped there).
+    pub(crate) fn view_only(&self) -> bool {
+        self.view_only
     }
     pub fn video_size(&self) -> (u32, u32) {
         self.video_size
@@ -313,7 +319,7 @@ pub fn connect(dir: &Path, args: &ConnectOpts, ui: &mut dyn ConnectUi) -> Result
     session.writer.send(&fd_proto::encode(&ViewerMsg::Hello {
         protocol: PROTOCOL_VERSION,
         viewer_name,
-        caps: clipboard::viewer_offer(args.clipboard),
+        caps: clipboard::viewer_offer(args.clipboard) | fd_proto::caps::VIEW_ONLY,
     })?)?;
     ui.status("Secure channel up. Waiting for the host to allow the session …");
 
@@ -337,6 +343,7 @@ pub fn connect(dir: &Path, args: &ConnectOpts, ui: &mut dyn ConnectUi) -> Result
                 screen_size: (screen_width, screen_height),
                 // Never trust the host for more than we asked for.
                 clipboard_caps: fd_proto::caps::negotiate(clipboard::viewer_offer(args.clipboard), caps),
+                view_only: caps & fd_proto::caps::VIEW_ONLY != 0,
             })
         }
         HostMsg::Denied { reason } => bail!("host denied the session: {}", clean(&reason)),
@@ -1333,7 +1340,12 @@ impl ViewerApp {
             buttons_down: Vec::new(),
             scroll_acc: egui::Vec2::ZERO,
             zoom_acc: 0.0,
-            title_base: format!("FreedomDesk — {} [{}]", conn.host_name, conn.host_fingerprint),
+            title_base: format!(
+                "FreedomDesk — {} [{}]{}",
+                conn.host_name,
+                conn.host_fingerprint,
+                if conn.view_only { " (view only)" } else { "" }
+            ),
             last_title: Instant::now() - Duration::from_secs(2),
             fps_mark: (Instant::now(), 0),
             fps: 0.0,

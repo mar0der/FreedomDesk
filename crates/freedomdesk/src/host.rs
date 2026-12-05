@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use crate::authorized::{AccessList, Decision, Kind, KillState, Scopes};
+use crate::session_kind::{login_gate, LoginctlProbe, SessionKind, SessionProbe};
 
 #[derive(clap::Args, Clone)]
 pub struct HostArgs {
@@ -70,6 +72,78 @@ pub struct HostArgs {
     /// Read the relay token from a file (0600 recommended; avoids process-list leaks).
     #[arg(long, value_name = "PATH")]
     relay_token_file: Option<std::path::PathBuf>,
+    /// (internal, set by `freedomdesk service`) loginctl class of the served
+    /// console session (`greeter` or `user`), for the `login` scope.
+    #[arg(long, hide = true)]
+    console_class: Option<String>,
+    /// (internal, set by `freedomdesk service`) loginctl session id, for the
+    /// lock state. Default: $XDG_SESSION_ID.
+    #[arg(long, hide = true)]
+    console_session: Option<String>,
+}
+
+/// What one session may do, and why it was let in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Grant {
+    pub scopes: Scopes,
+    pub kind: Kind,
+    pub until: Option<u64>,
+    pub source: GrantSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GrantSource {
+    /// An `authorized_viewers` entry.
+    List,
+    /// `--unattended-viewer` on the command line.
+    Cli,
+    /// The local user clicked Allow.
+    Consent,
+}
+
+/// Should a live session end now? Pure decision over fresh reads of the kill
+/// file, the access list (None = not re-read this tick), the clock and the
+/// session kind (None = not probed this tick). Some(reason) = end it.
+pub(crate) fn watch_verdict(
+    grant: &Grant,
+    fp: &str,
+    started_ms: u64,
+    now_ms: u64,
+    kill: Option<KillState>,
+    list: Option<&Result<AccessList>>,
+    kind: Option<SessionKind>,
+) -> Option<String> {
+    if kill.is_some_and(|k| k.at_ms >= started_ms) {
+        return Some("the host ended all sessions (freedomdesk kill)".into());
+    }
+    let now_s = now_ms / 1000;
+    if grant.until.is_some_and(|u| now_s >= u) {
+        return Some("access for this key has expired".into());
+    }
+    match list {
+        Some(Err(_)) => return Some("the host's access list became invalid".into()),
+        Some(Ok(l)) => match l.decide(fp, now_s) {
+            Decision::Revoked => return Some("this key was revoked on this host".into()),
+            Decision::Expired => return Some("access for this key has expired".into()),
+            Decision::NotListed if grant.source == GrantSource::List => {
+                return Some("this key was removed from the host's access list".into())
+            }
+            Decision::Allowed { scopes, .. } if grant.source == GrantSource::List => {
+                let lost = (grant.scopes.control && !scopes.control) || (grant.scopes.login && !scopes.login);
+                if lost {
+                    return Some("this key's permissions were reduced; reconnect".into());
+                }
+            }
+            _ => {}
+        },
+        None => {}
+    }
+    if let Some(k) = kind {
+        if let Err(why) = login_gate(k, grant.scopes) {
+            return Some(why.into());
+        }
+    }
+    None
 }
 
 struct Shared {
@@ -88,6 +162,8 @@ struct Shared {
     /// After a denied/timed-out prompt, no new prompts for this IP until the instant.
     /// Denied-prompt cooldown, keyed by [`cooldown_key`].
     prompt_cooldown: Mutex<HashMap<String, Instant>>,
+    /// Greeter / locked / desktop, for the `login` scope.
+    probe: Arc<dyn SessionProbe>,
 }
 
 /// Unauthorised connections allowed at once; extra ones are dropped immediately.
@@ -130,6 +206,7 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
         shutting_down: AtomicBool::new(false),
         active_socket: Mutex::new(None),
         pre_auth: AtomicUsize::new(0),
+        probe: Arc::new(LoginctlProbe::new(args.console_class.clone(), args.console_session.clone())),
         prompt_cooldown: Mutex::new(HashMap::new()),
     });
     {
@@ -296,8 +373,29 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
         return Ok(());
     }
 
-    let unattended = shared.args.unattended.iter().any(|a| normalize_fingerprint(a) == normalize_fingerprint(&fp))
-        || crate::authorized::lookup(&shared.config_dir, &fp).is_some();
+    // Access: kill switch, then the access list (fail closed), then scopes.
+    if crate::authorized::kill_state(&shared.config_dir).is_some_and(|k| k.hold) {
+        audit(shared, &peer, &viewer_name, &fp, "refused: kill switch held", Duration::ZERO);
+        deny(&mut session.writer, "remote access to this host is suspended (freedomdesk kill --hold)")?;
+        return Ok(());
+    }
+    let mut grant = match access_grant(shared, &fp) {
+        Ok(g) => g,
+        Err(why) => {
+            audit(shared, &peer, &viewer_name, &fp, &format!("refused: {why}"), Duration::ZERO);
+            deny(&mut session.writer, why)?;
+            return Ok(());
+        }
+    };
+    if shared.args.view_only {
+        grant.scopes = grant.scopes.intersect(Scopes::VIEW); // global cap
+    }
+    if let Err(why) = login_gate(shared.probe.kind(), grant.scopes) {
+        audit(shared, &peer, &viewer_name, &fp, &format!("refused: {why}"), Duration::ZERO);
+        deny(&mut session.writer, why)?;
+        return Ok(());
+    }
+    let unattended = grant.source != GrantSource::Consent;
     let cd_key = cooldown_key(&peer, &fp);
     if !unattended {
         let mut cd = shared.prompt_cooldown.lock().map_err(|_| anyhow!("poisoned"))?;
@@ -322,7 +420,7 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
 
     let started = Instant::now();
     let allowed = if unattended {
-        log::info!("{viewer_name} [{fp}] allowed: unattended list");
+        log::info!("{viewer_name} [{fp}] allowed: unattended ({:?}, {}, scopes {})", grant.source, grant.kind.as_str(), grant.scopes);
         true
     } else {
         log::info!("asking local user to allow {viewer_name} [{fp}] from {peer}");
@@ -353,13 +451,46 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
     }
     slot.release();
 
-    let outcome = stream_session(shared, session, &viewer_name, viewer_caps);
+    let outcome = stream_session(shared, session, &viewer_name, viewer_caps, &grant, &fp);
     let how = match &outcome {
-        Ok(()) => "ended".to_string(),
+        Ok(end) => match (&end.reason, end.dropped) {
+            (Some(r), 0) => format!("ended: {r}"),
+            (Some(r), n) => format!("ended: {r}; dropped {n} input/clipboard events (no control scope)"),
+            (None, 0) => "ended".to_string(),
+            (None, n) => format!("ended; dropped {n} input/clipboard events (no control scope)"),
+        },
         Err(e) => format!("error: {e:#}"),
     };
-    audit(shared, &peer, &viewer_name, &fp, &how, started.elapsed());
-    outcome
+    audit(shared, &peer, &viewer_name, &fp, &format!("{how} scopes={}", grant.scopes), started.elapsed());
+    outcome.map(|_| ())
+}
+
+/// Decide what a key may do from the access list and `--unattended-viewer`.
+/// Err = refuse (user-facing reason).
+fn access_grant(shared: &Shared, fp: &str) -> std::result::Result<Grant, &'static str> {
+    let list = match crate::authorized::load_list(&shared.config_dir) {
+        Ok(l) => l,
+        Err(e) => {
+            log::error!("{e:#} — refusing all connections until it is fixed (fail closed)");
+            return Err("this host's access list is invalid; the host owner must fix it");
+        }
+    };
+    let cli = shared.args.unattended.iter().any(|a| normalize_fingerprint(a) == normalize_fingerprint(fp));
+    match list.decide(fp, crate::authorized::now_unix()) {
+        Decision::Revoked => Err("this key has been revoked on this host"),
+        Decision::Expired => Err("access for this key has expired"),
+        Decision::Allowed { scopes, kind, until, .. } => Ok(Grant { scopes, kind, until, source: GrantSource::List }),
+        Decision::NotListed if cli => Ok(Grant { scopes: Scopes::FULL, kind: Kind::Viewer, until: None, source: GrantSource::Cli }),
+        Decision::NotListed => Ok(Grant { scopes: Scopes::FULL, kind: Kind::Viewer, until: None, source: GrantSource::Consent }),
+    }
+}
+
+/// How a session ended (for the audit line).
+pub(crate) struct SessionEnd {
+    /// Set when the host ended it (revoke, kill, expiry, lock …).
+    pub reason: Option<String>,
+    /// Input / clipboard writes dropped for lack of the `control` scope.
+    pub dropped: u64,
 }
 
 struct BusyGuard<'a>(&'a AtomicBool);
@@ -545,7 +676,8 @@ fn out_bounds(args: &HostArgs, r: ViewReq, scale_permille: u32) -> (u32, u32) {
     (w, h)
 }
 
-fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_caps: u32) -> Result<()> {
+fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_caps: u32, grant: &Grant, fp: &str) -> Result<SessionEnd> {
+    let started_ms = crate::authorized::now_ms();
     let args = &shared.args;
     let mut capturer = fd_capture::open_default().context("opening screen capture")?;
     // The viewer draws the pointer itself (instant feedback); keep it out of the video.
@@ -558,7 +690,9 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
         bitrate_bps: args.bitrate_kbps.saturating_mul(1000),
     };
     let (vw, vh) = fd_codec::fit_size(sw, sh, args.max_width, args.max_height);
-    let injector = if args.view_only {
+    // No `control` scope (or --view-only): no injector at all, so no input
+    // can reach the desktop whatever the viewer sends.
+    let injector = if !grant.scopes.control {
         None
     } else {
         match fd_input::open_default(sw, sh) {
@@ -576,6 +710,8 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
     let clip_engine = if negotiated != 0 { clipboard::open_engine(clip_send, clip_apply) } else { None };
     // Only advertise what is actually usable (e.g. the clipboard could not be opened).
     let negotiated = if clip_engine.is_some() { negotiated } else { 0 };
+    // Tell a viewer that understands it that this session is view-only.
+    let negotiated = if injector.is_none() { negotiated | (viewer_caps & fd_proto::caps::VIEW_ONLY) } else { negotiated };
 
     let Session { mut reader, writer, .. } = session;
     let shutdown = writer.shutdown_handle()?;
@@ -626,7 +762,57 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
         None => None,
     };
 
+    // Watcher: kill switch, revocation / scope change / expiry, lock screen.
+    // Ends the session within ~WATCH_EVERY (+ at most BYE_GRACE).
+    let end_reason: Arc<Mutex<Option<String>>> = Arc::default();
+    let watch_thread = {
+        let (stop, writer, end_reason) = (stop.clone(), writer.clone(), end_reason.clone());
+        let killer = writer.lock().map_err(|_| anyhow!("writer poisoned"))?.shutdown_handle()?;
+        let (dir, grant, fp, probe) = (shared.config_dir.clone(), *grant, fp.to_string(), shared.probe.clone());
+        std::thread::Builder::new().name("host-watch".into()).spawn(move || {
+            let mut last_probe = Instant::now();
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(crate::authorized::WATCH_EVERY);
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                // The lock state costs a loginctl call: only for keys it matters to.
+                let kind = (!grant.scopes.login && last_probe.elapsed() >= LOCK_PROBE_EVERY).then(|| {
+                    last_probe = Instant::now();
+                    probe.kind()
+                });
+                let list = crate::authorized::load_list(&dir);
+                let kill = crate::authorized::kill_state(&dir);
+                let Some(why) = watch_verdict(&grant, &fp, started_ms, crate::authorized::now_ms(), kill, Some(&list), kind) else {
+                    continue;
+                };
+                log::info!("ending session: {why}");
+                if let Ok(mut g) = end_reason.lock() {
+                    *g = Some(why.clone());
+                }
+                stop.store(true, Ordering::SeqCst);
+                // Say why, but never wait on a writer stuck behind a slow link.
+                let w = writer.clone();
+                let bye = std::thread::spawn(move || {
+                    if let Ok(bytes) = fd_proto::encode(&HostMsg::Bye { reason: why }) {
+                        if let Ok(mut w) = w.lock() {
+                            let _ = w.send(&bytes);
+                        }
+                    }
+                });
+                let deadline = Instant::now() + BYE_GRACE;
+                while !bye.is_finished() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                killer.shutdown();
+                let _ = bye.join();
+                break;
+            }
+        })?
+    };
+
     // Input / control thread.
+    let control = grant.scopes.control;
     let input_thread = {
         let stop = stop.clone();
         let want_keyframe = want_keyframe.clone();
@@ -653,7 +839,10 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
                         ViewerMsg::Input(ev) => {
                             counters.inputs.fetch_add(1, Ordering::Relaxed);
                             if injector.is_none() {
-                                counters.input_ignored.fetch_add(1, Ordering::Relaxed);
+                                let n = counters.input_ignored.fetch_add(1, Ordering::Relaxed);
+                                if n == 0 && !control {
+                                    audit_dropped(&audit_path, &viewer_name, "input");
+                                }
                             }
                             if let Some(inj) = injector.as_mut() {
                                 let now = screen_size.load(Ordering::Relaxed);
@@ -698,6 +887,9 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
                                 audit_clipboard(&audit_path, &viewer_name, "viewer_to_host", n);
                             } else {
                                 log::debug!("dropped viewer clipboard ({} bytes)", text.len());
+                                if !control && counters.input_ignored.fetch_add(1, Ordering::Relaxed) == 0 {
+                                    audit_dropped(&audit_path, &viewer_name, "clipboard");
+                                }
                             }
                         }
                         ViewerMsg::Hello { .. } => bail!("unexpected Hello"),
@@ -997,6 +1189,8 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
     if let Some(t) = clip_thread {
         let _ = t.join();
     }
+    let _ = watch_thread.join();
+    let reason = end_reason.lock().ok().and_then(|mut g| g.take());
     let secs = started.elapsed().as_secs_f64().max(0.001);
     log::info!(
         "session with {viewer_name} ended after {seq} frames in {secs:.0} s ({:.1} fps avg, {:.0} kbps avg); \
@@ -1010,12 +1204,19 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
         counters.keyframe_requests.load(Ordering::Relaxed),
         adapt.level,
     );
-    // A viewer hanging up shows up as a read error on the input thread; that's a normal end.
+    let end = SessionEnd { reason, dropped: if control { 0 } else { counters.input_ignored.load(Ordering::Relaxed) } };
+    // A viewer hanging up shows up as a read error on the input thread; that's a
+    // normal end, and so is the watcher shutting the socket.
     match (video_result, input_result) {
-        (Err(e), _) if !is_disconnect(&e) => Err(e),
-        _ => Ok(()),
+        (Err(e), _) if end.reason.is_none() && !is_disconnect(&e) => Err(e),
+        _ => Ok(end),
     }
 }
+
+/// Lock state re-check for keys without `login` (one loginctl call each time).
+const LOCK_PROBE_EVERY: Duration = Duration::from_secs(1);
+/// After a watcher decision, how long the Bye may take before the socket closes.
+const BYE_GRACE: Duration = Duration::from_millis(300);
 
 
 fn is_disconnect(e: &anyhow::Error) -> bool {
@@ -1031,6 +1232,13 @@ fn is_disconnect(e: &anyhow::Error) -> bool {
             )
         })
     })
+}
+
+/// First input / clipboard write dropped in a session without `control`
+/// (the session's total is in its end line).
+fn audit_dropped(path: &Path, viewer: &str, what: &str) {
+    let line = format!("{} viewer=\"{}\" dropped={what} reason=no_control_scope\n", unix_time(), viewer.replace('"', "'"));
+    write_audit(path, &line);
 }
 
 /// One audit line per clipboard transfer: direction and size only, never the content.
@@ -1135,6 +1343,79 @@ mod tests {
             let c = super::crop_rect(r, sw, sh);
             proptest::prop_assert!(c.w >= 2 && c.h >= 2 && c.w.is_multiple_of(2) && c.h.is_multiple_of(2) && c.x.is_multiple_of(2) && c.y.is_multiple_of(2));
             proptest::prop_assert!(c.x as u64 + c.w as u64 <= sw as u64 && c.y as u64 + c.h as u64 <= sh as u64, "{c:?} on {sw}x{sh}");
+        }
+    }
+
+    mod h3 {
+        use super::super::*;
+        use crate::authorized::{parse, V2_HEADER};
+        const FP: &str = "KESUYEXLQNSKVV6GUHNQRAHY";
+
+        fn grant(scopes: Scopes, until: Option<u64>, source: GrantSource) -> Grant {
+            Grant { scopes, kind: Kind::Viewer, until, source }
+        }
+        fn list(body: &str) -> anyhow::Result<AccessList> {
+            parse(&format!("{V2_HEADER}\n{body}\n"))
+        }
+
+        #[test]
+        fn quiet_when_nothing_changed() {
+            let g = grant(Scopes::FULL, None, GrantSource::List);
+            let l = list(&format!("{FP} scopes=view,control,login"));
+            assert_eq!(watch_verdict(&g, FP, 1000, 2000, None, Some(&l), Some(SessionKind::Desktop)), None);
+            assert_eq!(watch_verdict(&g, FP, 1000, 2000, None, None, None), None);
+        }
+
+        #[test]
+        fn kill_only_hits_sessions_started_before_it() {
+            let g = grant(Scopes::FULL, None, GrantSource::Consent);
+            let k = |at_ms| Some(KillState { at_ms, hold: false });
+            assert!(watch_verdict(&g, FP, 1000, 2000, k(1500), None, None).unwrap().contains("kill"));
+            assert_eq!(watch_verdict(&g, FP, 1000, 2000, k(900), None, None), None, "an older kill does not end newer sessions");
+            // Garbled kill file = at u64::MAX: ends everything.
+            assert!(watch_verdict(&g, FP, 1000, 2000, k(u64::MAX), None, None).is_some());
+        }
+
+        #[test]
+        fn expiry_mid_session() {
+            let g = grant(Scopes::FULL, Some(100), GrantSource::List);
+            assert_eq!(watch_verdict(&g, FP, 0, 99_999, None, None, None), None);
+            assert!(watch_verdict(&g, FP, 0, 100_000, None, None, None).unwrap().contains("expired"));
+        }
+
+        #[test]
+        fn list_changes() {
+            let g = grant(Scopes::FULL, None, GrantSource::List);
+            let v = |body: &str| watch_verdict(&g, FP, 0, 1000, None, Some(&list(body)), None);
+            assert!(v(&format!("{FP} state=revoked")).unwrap().contains("revoked"));
+            assert!(v(&format!("{FP} until=1970-01-01T00:00:01Z")).unwrap().contains("expired"));
+            assert!(v("").unwrap().contains("removed"));
+            assert!(v(&format!("{FP} scopes=view")).unwrap().contains("reduced"));
+            assert!(v(&format!("{FP} scopes=view,control")).unwrap().contains("reduced"), "login lost");
+            assert_eq!(v(&format!("{FP} scopes=view,control,login label=\"renamed\"")), None);
+            // Invalid list: fail closed.
+            let bad: anyhow::Result<AccessList> = Err(anyhow::anyhow!("x"));
+            assert!(watch_verdict(&g, FP, 0, 1000, None, Some(&bad), None).unwrap().contains("invalid"));
+        }
+
+        #[test]
+        fn consent_sessions_end_only_on_revoke() {
+            let g = grant(Scopes::FULL, None, GrantSource::Consent);
+            let v = |body: &str| watch_verdict(&g, FP, 0, 1000, None, Some(&list(body)), None);
+            assert_eq!(v(""), None, "not being listed is normal for a consent session");
+            assert_eq!(v(&format!("{FP} scopes=view")), None);
+            assert!(v(&format!("{FP} state=revoked")).unwrap().contains("revoked"));
+        }
+
+        #[test]
+        fn lock_screen_ends_no_login_sessions() {
+            let probe = crate::session_kind::tests::MockProbe::new(SessionKind::Desktop);
+            let g = grant(Scopes { view: true, control: true, login: false }, None, GrantSource::List);
+            assert_eq!(watch_verdict(&g, FP, 0, 1000, None, None, Some(probe.kind())), None);
+            probe.set(SessionKind::Locked);
+            assert!(watch_verdict(&g, FP, 0, 1000, None, None, Some(probe.kind())).unwrap().contains("locked"));
+            let g = grant(Scopes::FULL, None, GrantSource::List);
+            assert_eq!(watch_verdict(&g, FP, 0, 1000, None, None, Some(probe.kind())), None, "login scope may use the lock screen");
         }
     }
 

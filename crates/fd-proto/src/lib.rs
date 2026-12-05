@@ -21,8 +21,14 @@ pub mod caps {
     pub const CLIPBOARD_TO_HOST: u32 = 1 << 0;
     /// Host → viewer text clipboard (viewer writes its clipboard).
     pub const CLIPBOARD_TO_VIEWER: u32 = 1 << 1;
+    /// Both clipboard directions.
+    pub const CLIPBOARD: u32 = CLIPBOARD_TO_HOST | CLIPBOARD_TO_VIEWER;
+    /// Viewer: "I understand view-only sessions". Host (only if offered): this
+    /// session is view-only — input and clipboard writes are dropped by the
+    /// host, so the viewer can say so instead of acting as if it worked.
+    pub const VIEW_ONLY: u32 = 1 << 2;
     /// Every bit this build understands; unknown bits from peers are masked off.
-    pub const KNOWN: u32 = CLIPBOARD_TO_HOST | CLIPBOARD_TO_VIEWER;
+    pub const KNOWN: u32 = CLIPBOARD | VIEW_ONLY;
 
     /// What a session may use: the intersection of both offers, known bits only.
     pub fn negotiate(viewer_offer: u32, host_offer: u32) -> u32 {
