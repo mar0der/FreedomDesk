@@ -211,14 +211,14 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "freedomdesk_status",
-            "Connect to a machine and report screen size, round-trip time and clipboard capabilities. Whether the screen is a lock/login screen is NOT reported (\"unknown\"): take a screenshot.",
+            "Connect to a machine and report screen size, round-trip time and clipboard capabilities, and input_accepted=false when the host granted this key view-only access. Hosts refuse keys without the 'login' scope at their login/lock screen; whether the screen is a lock screen is otherwise not reported: take a screenshot.",
             json!({"host": h}),
             &["host"],
             true,
         ),
         tool(
             "freedomdesk_click",
-            "Click at pixel (x, y) of the latest screenshot on the remote machine. Disabled unless allow_input is set in agent.toml. Take a fresh screenshot first and verify the result afterwards.",
+            "Click at pixel (x, y) of the latest screenshot on the remote machine. Disabled unless allow_input is set in agent.toml, and refused when the host granted this key view-only access. Take a fresh screenshot first and verify the result afterwards.",
             json!({"host": h, "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
                    "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
                    "double": {"type": "boolean", "default": false}}),
