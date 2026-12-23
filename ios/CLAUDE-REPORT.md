@@ -23,7 +23,7 @@ Commits on `ios-viewer-app` (local, not pushed): see `git log f913bb6..ios-viewe
 | `cargo test -p fd-viewer-core` | 37 passed |
 | `cargo clippy -p fd-viewer-core --all-targets -- -D warnings` | clean |
 | `cargo test --workspace` | all passed (including the Xvfb host tests) |
-| `cargo clippy --workspace --all-targets` | finishes without errors |
+| `cargo clippy --workspace --all-targets` | clean, no warnings |
 | C header against `ffi.rs` | same function names; compiles with `gcc -Wall -Wextra -pedantic -Werror` |
 | Rust type check for `aarch64-apple-ios` and `-ios-sim` | passes, with a stand-in for the C compiler |
 | Real cross-compile for iOS | **fails here as expected**: `cc-rs: failed to find tool "xcrun"` while building OpenH264 |
