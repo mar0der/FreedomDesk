@@ -1,6 +1,6 @@
 [package]
 name = "fd-input"
-description = "FreedomDesk input injection (X11 XTest now; uinput/portal/macOS/Windows later)"
+description = "FreedomDesk input injection (X11 XTest, macOS CGEvent; uinput/portal/Windows later)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,10 @@ fd-proto.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
