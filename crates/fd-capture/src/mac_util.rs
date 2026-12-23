@@ -142,13 +142,30 @@ pub const SCREEN_PERMISSION_HELP: &str = "macOS Screen Recording permission is m
      Allow FreedomDesk in System Settings > Privacy & Security > Screen & System Audio Recording, \
      then restart the host (run `freedomdesk permissions --request`)";
 
+/// What to do when ScreenCaptureKit ended a stream by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterStop {
+    /// The person at the Mac clicked "stop sharing": respect it.
+    StoppedByUser,
+    /// Permission gone, or the stream dies as soon as it starts: end the session.
+    GiveUp,
+    /// Display unplugged, window server restart …: open a new stream.
+    Reopen,
+}
+
+pub fn after_stop(code: isize, lived: std::time::Duration) -> AfterStop {
+    match code {
+        SC_USER_STOPPED => AfterStop::StoppedByUser,
+        SC_USER_DECLINED => AfterStop::GiveUp,
+        _ if lived < std::time::Duration::from_secs(3) => AfterStop::GiveUp,
+        _ => AfterStop::Reopen,
+    }
+}
+
 /// Actionable text for a ScreenCaptureKit error.
 pub fn explain_error(code: isize, description: &str) -> String {
     match code {
         SC_USER_DECLINED => SCREEN_PERMISSION_HELP.to_string(),
-        SC_USER_STOPPED => {
-            "screen sharing was stopped from the macOS menu bar on this computer".to_string()
-        }
         _ => format!("ScreenCaptureKit error {code}: {description}"),
     }
 }
@@ -241,9 +258,22 @@ mod tests {
     }
 
     #[test]
+    fn stopped_streams() {
+        use std::time::Duration;
+        let long = Duration::from_secs(60);
+        assert_eq!(after_stop(SC_USER_STOPPED, long), AfterStop::StoppedByUser);
+        assert_eq!(after_stop(SC_USER_DECLINED, long), AfterStop::GiveUp);
+        assert_eq!(after_stop(-3821, long), AfterStop::Reopen);
+        assert_eq!(
+            after_stop(-3821, Duration::from_millis(200)),
+            AfterStop::GiveUp,
+            "no reopen loop"
+        );
+    }
+
+    #[test]
     fn errors_say_what_to_do() {
         assert!(explain_error(SC_USER_DECLINED, "x").contains("System Settings"));
-        assert!(explain_error(SC_USER_STOPPED, "x").contains("menu bar"));
         assert_eq!(
             explain_error(-3811, "internal"),
             "ScreenCaptureKit error -3811: internal"

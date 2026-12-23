@@ -170,6 +170,39 @@ struct Shared {
     prompt_cooldown: Mutex<HashMap<String, Instant>>,
     /// Greeter / locked / desktop, for the `login` scope.
     probe: Arc<dyn SessionProbe>,
+    /// The local user clicked "stop sharing" in the macOS menu bar: refuse
+    /// everyone until then (viewers reconnect by themselves).
+    paused_until: Mutex<Option<Instant>>,
+}
+
+/// How long "stop sharing" keeps viewers out.
+const STOP_SHARING_PAUSE: Duration = Duration::from_secs(5 * 60);
+
+/// Whole minutes left of a pause, rounded up; `None` when it is over.
+fn pause_minutes_left(until: Option<Instant>, now: Instant) -> Option<u64> {
+    let left = until?.checked_duration_since(now).filter(|d| !d.is_zero())?;
+    Some(left.as_secs().div_ceil(60).max(1))
+}
+
+/// How long to keep trying to reopen the capture after a display change.
+/// Displays take longer to settle on macOS.
+const REOPEN_FOR: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 20 } else { 2 });
+
+/// Retry `open` until it works, `patience` is over (its last error) or the
+/// session ends (`Ok(None)`).
+fn reopen<T>(stop: &AtomicBool, patience: Duration, mut open: impl FnMut() -> Result<T>) -> Result<Option<T>> {
+    let started = Instant::now();
+    loop {
+        match open() {
+            Ok(c) => return Ok(Some(c)),
+            Err(_) if stop.load(Ordering::SeqCst) => return Ok(None),
+            Err(e) if started.elapsed() < patience => {
+                log::debug!("reopen capture: {e:#}; retrying");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(e) => return Err(e.context("reopening capture after resize")),
+        }
+    }
 }
 
 /// Unauthorised connections allowed at once; extra ones are dropped immediately.
@@ -214,6 +247,7 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
         pre_auth: AtomicUsize::new(0),
         probe: session_kind::default_probe(args.console_class.clone(), args.console_session.clone()),
         prompt_cooldown: Mutex::new(HashMap::new()),
+        paused_until: Mutex::new(None),
     });
     {
         // Graceful stop: end the session (input thread releases held keys/buttons), then exit.
@@ -406,6 +440,12 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
         deny(&mut session.writer, why)?;
         return Ok(());
     }
+    let paused_until = *shared.paused_until.lock().map_err(|_| anyhow!("poisoned"))?;
+    if let Some(min) = pause_minutes_left(paused_until, Instant::now()) {
+        audit(shared, &peer, &viewer_name, &fp, "refused: sharing stopped by the local user", Duration::ZERO);
+        deny(&mut session.writer, &format!("the person at this computer stopped screen sharing; try again in {min} min"))?;
+        return Ok(());
+    }
     if let Some(why) = crate::permissions::capture_block() {
         log::error!("refusing {viewer_name}: Screen Recording permission is missing (see `freedomdesk permissions`)");
         audit(shared, &peer, &viewer_name, &fp, "refused: no screen recording permission", Duration::ZERO);
@@ -469,6 +509,10 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
     slot.release();
 
     let outcome = stream_session(shared, session, &viewer_name, viewer_caps, &grant, &fp);
+    if outcome.as_ref().is_err_and(|e| e.downcast_ref::<fd_capture::StoppedByUser>().is_some()) {
+        log::warn!("the local user stopped screen sharing; refusing viewers for {} min", STOP_SHARING_PAUSE.as_secs() / 60);
+        *shared.paused_until.lock().map_err(|_| anyhow!("poisoned"))? = Some(Instant::now() + STOP_SHARING_PAUSE);
+    }
     let how = match &outcome {
         Ok(end) => match (&end.reason, end.dropped) {
             (Some(r), 0) => format!("ended: {r}"),
@@ -1055,18 +1099,9 @@ fn stream_session(shared: &Shared, mut session: Session, viewer_name: &str, view
                         Ok(None) => {}
                         Err(e) if e.downcast_ref::<fd_capture::ScreenResized>().is_some() => {
                             // xrandr may still be mid-change: retry briefly.
-                            let mut tries = 0;
-                            capturer = loop {
-                                match fd_capture::open_with(&capture_options(&args)) {
-                                    Ok(c) => break c,
-                                    Err(e) if tries < 10 => {
-                                        tries += 1;
-                                        log::debug!("reopen capture: {e:#}; retrying");
-                                        std::thread::sleep(Duration::from_millis(200));
-                                    }
-                                    Err(e) => return Err(e.context("reopening capture after resize")),
-                                }
-                            };
+                            let opened = reopen(&stop, REOPEN_FOR, || fd_capture::open_with(&capture_options(&args)))?;
+                            let Some(c) = opened else { break };
+                            capturer = c;
                             capturer.set_draw_cursor(args.cursor_in_video);
                             (sw, sh) = capturer.size();
                             screen_size.store(pack(sw, sh), Ordering::Relaxed);
@@ -1462,6 +1497,35 @@ mod tests {
         let lan: std::net::SocketAddr = "100.64.0.9:5000".parse().unwrap();
         assert_ne!(super::cooldown_key(&lo, "AAAA-BBBB"), super::cooldown_key(&lo, "CCCC-DDDD"));
         assert_eq!(super::cooldown_key(&lan, "AAAA-BBBB"), super::cooldown_key(&lan, "CCCC-DDDD"));
+    }
+
+    #[test]
+    fn stop_sharing_pause() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let left = |secs| super::pause_minutes_left(Some(t + Duration::from_secs(300)), t + Duration::from_secs(secs));
+        assert_eq!(super::pause_minutes_left(None, t), None);
+        assert_eq!((left(0), left(241), left(299)), (Some(5), Some(1), Some(1)));
+        assert_eq!((left(300), left(9999)), (None, None));
+    }
+
+    #[test]
+    fn reopen_retries_gives_up_and_stops() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+        let run = |stop: bool, patience: Duration, ok_at: u32| {
+            let mut n = 0;
+            let r = super::reopen(&AtomicBool::new(stop), patience, || {
+                n += 1;
+                if n == ok_at { Ok(n) } else { Err(anyhow::anyhow!("not yet")) }
+            });
+            (r.map_err(|e| format!("{e:#}")), n)
+        };
+        assert_eq!(run(false, Duration::from_secs(5), 3), (Ok(Some(3)), 3));
+        let (r, _) = run(false, Duration::ZERO, 99);
+        assert!(r.unwrap_err().contains("not yet"));
+        // Session over: no more attempts, no error.
+        assert_eq!(run(true, Duration::from_secs(60), 99), (Ok(None), 1));
     }
 
     #[test]

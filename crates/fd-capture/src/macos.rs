@@ -40,16 +40,16 @@ use objc2_screen_capture_kit::{
     SCStreamDelegate, SCStreamOutput, SCStreamOutputType, SCWindow,
 };
 
-use crate::mac_util::{self, ConsoleState, Geometry, SCREEN_PERMISSION_HELP, SC_USER_STOPPED};
+use crate::mac_util::{self, AfterStop, ConsoleState, Geometry, SCREEN_PERMISSION_HELP};
 use crate::{
     CaptureOptions, Capturer, CursorInfo, CursorShape, Frame, FrameRef, ScreenResized,
-    MAX_CURSOR_SHAPE,
+    StoppedByUser, MAX_CURSOR_SHAPE,
 };
 
 /// How long ScreenCaptureKit may take to answer.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// First picture after starting (a sleeping display needs a moment to wake).
-const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(6);
 /// How often to look for resolution / arrangement changes.
 const GEOMETRY_EVERY: Duration = Duration::from_millis(500);
 /// How often to look for a new cursor image.
@@ -282,15 +282,16 @@ fn find_display(id: u32) -> anyhow::Result<Retained<SCDisplay>> {
     }
 }
 
-fn main_display_geometry() -> Geometry {
+/// `None` while macOS has no mode for the main display (it is being switched).
+fn main_display_geometry() -> Option<Geometry> {
     let display = CGMainDisplayID();
     let r = CGDisplayBounds(display);
-    let mode = CGDisplayCopyDisplayMode(display);
+    let mode = CGDisplayCopyDisplayMode(display)?;
     let (px, pt) = (
-        CGDisplayMode::pixel_width(mode.as_deref()),
-        CGDisplayMode::width(mode.as_deref()),
+        CGDisplayMode::pixel_width(Some(&mode)),
+        CGDisplayMode::width(Some(&mode)),
     );
-    Geometry {
+    Some(Geometry {
         display,
         origin: (r.origin.x, r.origin.y),
         points: (r.size.width, r.size.height),
@@ -299,6 +300,21 @@ fn main_display_geometry() -> Geometry {
         } else {
             1.0
         },
+    })
+}
+
+/// CoreGraphics refreshes its display data through a run loop, which this
+/// process does not have; ScreenCaptureKit asks the system each time. Say so in
+/// the log if they disagree: pointer positions would then be off.
+fn cross_check(g: &Geometry, d: &SCDisplay) {
+    // SAFETY: plain property read.
+    let f = unsafe { d.frame() };
+    let (o, s) = (f.origin, f.size);
+    if (o.x, o.y) != g.origin || (s.width, s.height) != g.points {
+        log::warn!(
+            "fd-capture: display data may be stale: CoreGraphics says {:?} at {:?} points, ScreenCaptureKit {}x{} at ({}, {})",
+            g.points, g.origin, s.width, s.height, o.x, o.y
+        );
     }
 }
 
@@ -354,6 +370,8 @@ pub struct MacCapturer {
     output: Retained<StreamOutput>,
     queue: DispatchRetained<DispatchQueue>,
     shared: Arc<Shared>,
+    /// When the first frame arrived.
+    opened: Instant,
     geometry: Geometry,
     geometry_checked: Instant,
     /// Size of the delivered frames.
@@ -386,8 +404,10 @@ impl MacCapturer {
         let awake = KeepAwake::new();
         // Also initialises CoreGraphics: without any CG call first,
         // ScreenCaptureKit aborts in a process that has no NSApplication.
-        let geometry = main_display_geometry();
+        let geometry = main_display_geometry()
+            .context("the main display is not ready (switched off, unplugged or changing mode)")?;
         let display = find_display(geometry.display)?;
+        cross_check(&geometry, &display);
         let (nw, nh) = geometry.pixels();
         let size = mac_util::fit_within(nw, nh, opts.max_width, opts.max_height);
 
@@ -429,12 +449,13 @@ impl MacCapturer {
             (stream, config, output, queue, shared)
         };
         // Built before starting, so that every failure below stops the stream (Drop).
-        let me = Self {
+        let mut me = Self {
             stream,
             config,
             output,
             queue,
             shared,
+            opened: Instant::now(),
             geometry,
             geometry_checked: Instant::now(),
             size,
@@ -456,6 +477,7 @@ impl MacCapturer {
             unsafe { me.stream.startCaptureWithCompletionHandler(Some(done)) }
         })?;
         me.wait_first_frame()?;
+        me.opened = Instant::now();
         log::info!(
             "fd-capture: macOS display {} {nw}x{nh} px, captured at {}x{} via ScreenCaptureKit",
             geometry.display,
@@ -490,7 +512,9 @@ impl MacCapturer {
             return Ok(());
         }
         self.geometry_checked = Instant::now();
-        let now = main_display_geometry();
+        let Some(now) = main_display_geometry() else {
+            return Ok(()); // in the middle of a switch: look again shortly
+        };
         if now == self.geometry {
             return Ok(());
         }
@@ -515,13 +539,14 @@ impl MacCapturer {
         let next = {
             let mut s = self.shared.lock();
             if let Some((code, why)) = &s.stopped {
-                // Stopped on purpose by the person at the Mac: respect it. Other
-                // stops (display unplugged, window server restart) are retried.
-                if *code == SC_USER_STOPPED {
-                    bail!("{why}");
-                }
-                log::warn!("fd-capture: stream stopped ({why}); reopening");
-                return Err(self.reopen(self.geometry.pixels()));
+                return Err(match mac_util::after_stop(*code, self.opened.elapsed()) {
+                    AfterStop::StoppedByUser => anyhow::Error::new(StoppedByUser),
+                    AfterStop::GiveUp => anyhow!("screen capture stopped: {why}"),
+                    AfterStop::Reopen => {
+                        log::warn!("fd-capture: stream stopped ({why}); reopening");
+                        self.reopen(self.geometry.pixels())
+                    }
+                });
             }
             if !s.fresh {
                 None

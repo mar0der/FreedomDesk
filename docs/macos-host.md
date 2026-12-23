@@ -51,6 +51,7 @@ prompts, `--open` opens the right System Settings panes.
   `CODESIGN_IDENTITY="its name" scripts/macos-app.sh …`.
 - Since macOS 15, macOS asks again about once a month whether FreedomDesk may keep recording the
   screen. Someone must answer at the Mac; only MDM can turn that off.
+- If Accessibility stays off, macOS shows its prompt again at every login.
 - If the macOS firewall is on, it may also ask to allow incoming connections.
 
 ## 3. Keyboard
@@ -79,5 +80,5 @@ A Mac without a monitor may need a dummy display plug.
   FileVault is unlocked (milestone H6). The lock screen is untested.
 - Keys without the `login` scope are disconnected when the Mac locks or another user is in front.
 - macOS ignores remote clicks on its own permission dialogs.
-- "Stop sharing" in the macOS menu bar ends the session, but an authorised viewer can reconnect.
-  To keep everyone out: `freedomdesk kill --hold`.
+- "Stop sharing" in the macOS menu bar ends the session and refuses all viewers for 5 minutes
+  (restarting the host lifts that). To keep everyone out: `freedomdesk kill --hold`.

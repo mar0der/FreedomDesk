@@ -114,7 +114,9 @@ below is open. First alone on the Mac, then from the20th and from another Mac:
 - [ ] cursor shape changes (I-beam, hand), or a plain arrow if macOS no longer reports it
 - [ ] resolution change and unplugging / plugging a monitor during a session: picture and pointer recover
 - [ ] display asleep before connecting: it wakes; idle desktop: host CPU near zero
-- [ ] menu bar "stop sharing" ends the session; clipboard both ways with `--clipboard`
+- [ ] **quitting the consent dialog (Cmd+Q, Dock > Quit) denies**
+- [ ] log has no "display data may be stale" line after resolution / monitor changes
+- [ ] menu bar "stop sharing" ends the session and keeps viewers out for 5 min; clipboard both ways with `--clipboard`
 - [ ] lock the Mac during a session: does the picture continue, and does typing the password unlock it?
 - [ ] a key without the `login` scope is disconnected when the Mac locks
 - [ ] `macos-host-agent.sh install`, log out and in, `status`, `uninstall`

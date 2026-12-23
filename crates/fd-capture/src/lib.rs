@@ -264,6 +264,19 @@ impl std::fmt::Display for ScreenResized {
 
 impl std::error::Error for ScreenResized {}
 
+/// Returned (inside `anyhow::Error`) when the person at the computer ended the
+/// capture through the operating system ("stop sharing" on macOS). Do not reopen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoppedByUser;
+
+impl std::fmt::Display for StoppedByUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("screen sharing was stopped by the person at this computer")
+    }
+}
+
+impl std::error::Error for StoppedByUser {}
+
 /// Open the best capturer for this platform/session.
 pub fn open_default() -> anyhow::Result<Box<dyn Capturer>> {
     open_with(&CaptureOptions::default())

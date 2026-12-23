@@ -68,8 +68,9 @@ need_mac() { [ "$(uname)" = Darwin ] || die "this command only works on macOS"; 
 domain() { echo "gui/$(id -u)"; }
 
 unload() {
-  launchctl bootout "$(domain)/$LABEL" 2>/dev/null || return 0
-  # bootout returns before the job is gone; loading again too early fails.
+  # Fails if not loaded, but also with "in progress" while the job is still
+  # stopping, so look at the job itself. Loading again too early would fail.
+  launchctl bootout "$(domain)/$LABEL" 2>/dev/null || true
   local i
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     launchctl print "$(domain)/$LABEL" >/dev/null 2>&1 || return 0
@@ -103,7 +104,7 @@ case $cmd in
     # Catch a mistyped flag now instead of in a restart loop.
     "$exe" host "$@" --help >/dev/null || die "the host does not accept these arguments"
     mkdir -p "$(dirname "$PLIST")" "$(dirname "$log")"
-    chmod 700 "$(dirname "$log")"
+    [ "$log" != "$LOG" ] || chmod 700 "$(dirname "$LOG")"
     render "$exe" "$log" "$@" > "$PLIST.new"
     plutil -lint "$PLIST.new" >/dev/null || die "generated an invalid plist: $PLIST.new"
     unload
