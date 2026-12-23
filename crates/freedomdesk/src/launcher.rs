@@ -2,7 +2,10 @@
 //! then the remote session in the same window. Used by the macOS .app and by
 //! `freedomdesk` with no arguments on any platform.
 
-use crate::viewer::{self, format_connect_error, ConnectOpts, ConnectUi, Connected, ShowResult, TrustPrompt, ViewerApp};
+use crate::viewer::{
+    self, format_connect_error, ConnectOpts, ConnectUi, Connected, ShowResult, TrustPrompt,
+    ViewerApp,
+};
 use anyhow::{bail, Context, Result};
 use eframe::egui;
 use fd_crypto::{normalize_fingerprint, ShutdownHandle};
@@ -31,10 +34,18 @@ pub fn parse_fingerprint(s: &str) -> Result<Option<String>> {
     if n.is_empty() {
         return Ok(None);
     }
-    if n.len() != FP_LEN || !n.chars().all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(&c)) {
+    if n.len() != FP_LEN
+        || !n
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(&c))
+    {
         bail!("a fingerprint is 24 letters/digits, like ABCD-EFGH-IJKL-MNOP-QRST-UVWX");
     }
-    let groups: Vec<String> = n.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
+    let groups: Vec<String> = n
+        .as_bytes()
+        .chunks(4)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect();
     Ok(Some(groups.join("-")))
 }
 
@@ -49,8 +60,16 @@ impl Machine {
         if address.len() > 255 || address.chars().any(|c| c.is_whitespace() || c.is_control()) {
             bail!("address must be a host name or IP, optionally with :port");
         }
-        let name = if name.is_empty() { address.clone() } else { name };
-        Ok(Machine { name, address, fingerprint: parse_fingerprint(fingerprint)? })
+        let name = if name.is_empty() {
+            address.clone()
+        } else {
+            name
+        };
+        Ok(Machine {
+            name,
+            address,
+            fingerprint: parse_fingerprint(fingerprint)?,
+        })
     }
 }
 
@@ -71,7 +90,11 @@ pub fn load_machines(dir: &Path) -> Result<Vec<Machine>> {
             continue;
         }
         let mut f = line.split('\t');
-        let (name, addr, fp) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
+        let (name, addr, fp) = (
+            f.next().unwrap_or(""),
+            f.next().unwrap_or(""),
+            f.next().unwrap_or(""),
+        );
         match Machine::new(name, addr, fp) {
             Ok(m) => out.push(m),
             Err(e) => log::warn!("skipping bad line in machines file: {e:#}"),
@@ -93,12 +116,23 @@ pub fn save_machines(dir: &Path, machines: &[Machine]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    let mut f = opts
+        .open(&tmp)
+        .with_context(|| format!("writing {}", tmp.display()))?;
     fd_crypto::restrict_to_owner(&tmp)?;
-    writeln!(f, "# FreedomDesk saved machines: name<TAB>address<TAB>fingerprint")?;
+    writeln!(
+        f,
+        "# FreedomDesk saved machines: name<TAB>address<TAB>fingerprint"
+    )?;
     for m in machines {
         // Fields were validated: no tabs/newlines can be in them.
-        writeln!(f, "{}\t{}\t{}", m.name, m.address, m.fingerprint.as_deref().unwrap_or(""))?;
+        writeln!(
+            f,
+            "{}\t{}\t{}",
+            m.name,
+            m.address,
+            m.fingerprint.as_deref().unwrap_or("")
+        )?;
     }
     f.sync_all()?;
     drop(f);
@@ -108,7 +142,13 @@ pub fn save_machines(dir: &Path, machines: &[Machine]) -> Result<()> {
 
 /// Apply a machine edit to the saved relay tokens: move the token when the
 /// address changed, store a newly typed one, or forget it on request.
-fn update_saved_token(dir: &Path, old_address: Option<&str>, new_address: &str, typed: &str, clear: bool) -> Result<()> {
+fn update_saved_token(
+    dir: &Path,
+    old_address: Option<&str>,
+    new_address: &str,
+    typed: &str,
+    clear: bool,
+) -> Result<()> {
     if let Some(old) = old_address {
         if clear {
             crate::relay::set_saved_token(dir, old, None)?;
@@ -160,7 +200,17 @@ impl ConnectUi for GuiUi {
     }
     fn trust(&mut self, p: &TrustPrompt) -> bool {
         let (rtx, rrx) = mpsc::channel();
-        if self.tx.send(WorkerMsg::Trust(TrustPrompt { label: p.label.clone(), fingerprint: p.fingerprint.clone() }, rtx)).is_err() {
+        if self
+            .tx
+            .send(WorkerMsg::Trust(
+                TrustPrompt {
+                    label: p.label.clone(),
+                    fingerprint: p.fingerprint.clone(),
+                },
+                rtx,
+            ))
+            .is_err()
+        {
             return false;
         }
         self.ctx.request_repaint();
@@ -250,10 +300,17 @@ const TITLE: &str = "FreedomDesk";
 
 impl FdApp {
     fn new(dir: &Path, conn: Option<Connected>, ctx: &egui::Context) -> FdApp {
-        let my_fingerprint = crate::load_identity(dir).map(|i| i.fingerprint()).unwrap_or_else(|e| format!("(error: {e:#})"));
+        let my_fingerprint = crate::load_identity(dir)
+            .map(|i| i.fingerprint())
+            .unwrap_or_else(|e| format!("(error: {e:#})"));
         let (machines, error) = match load_machines(dir) {
             Ok(m) => (m, None),
-            Err(e) => (Vec::new(), Some(format!("{e:#} — saved machines are read-only until this is fixed"))),
+            Err(e) => (
+                Vec::new(),
+                Some(format!(
+                    "{e:#} — saved machines are read-only until this is fixed"
+                )),
+            ),
         };
         let load_failed = error.is_some();
         let mut app = FdApp {
@@ -278,8 +335,13 @@ impl FdApp {
     fn enter_session(&mut self, conn: Connected, ctx: &egui::Context) {
         // The launcher window is small; grow it for the remote screen.
         let (vw, vh) = conn.video_size();
-        let cur = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size()).unwrap_or_default();
-        let mon = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1600.0, 1000.0));
+        let cur = ctx
+            .input(|i| i.viewport().inner_rect)
+            .map(|r| r.size())
+            .unwrap_or_default();
+        let mon = ctx
+            .input(|i| i.viewport().monitor_size)
+            .unwrap_or(egui::vec2(1600.0, 1000.0));
         let want = egui::vec2((vw as f32).min(mon.x * 0.85), (vh as f32).min(mon.y * 0.85));
         if cur.x < want.x && cur.y < want.y {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
@@ -305,22 +367,29 @@ impl FdApp {
         self.spawn_connect(machine, index, 0, None, ctx);
     }
 
-    fn start_reconnect(&mut self, machine: Machine, index: Option<usize>, reason: &str, ctx: &egui::Context) {
+    fn start_reconnect(
+        &mut self,
+        machine: Machine,
+        index: Option<usize>,
+        reason: &str,
+        ctx: &egui::Context,
+    ) {
         self.error = None;
         self.notice = Some(format!("Session dropped — reconnecting… ({reason})"));
         self.spawn_connect(machine, index, 1, None, ctx);
     }
 
-    fn schedule_reconnect(&mut self, machine: Machine, index: Option<usize>, attempt: u32, err: &anyhow::Error, ctx: &egui::Context) {
+    fn schedule_reconnect(
+        &mut self,
+        machine: Machine,
+        index: Option<usize>,
+        attempt: u32,
+        err: &anyhow::Error,
+        ctx: &egui::Context,
+    ) {
         let wait = reconnect_backoff(attempt);
         let msg = format_connect_error(err);
-        self.spawn_connect(
-            machine,
-            index,
-            attempt,
-            Some(Instant::now() + wait),
-            ctx,
-        );
+        self.spawn_connect(machine, index, attempt, Some(Instant::now() + wait), ctx);
         if let Screen::Connecting(c) = &mut self.screen {
             c.status = format!("{msg} — retry in {}s", wait.as_secs().max(1));
         }
@@ -337,15 +406,19 @@ impl FdApp {
         let (tx, rx) = mpsc::channel();
         let cancel: Cancel = Arc::default();
         if retry_after.is_none() {
-            let mut ui = GuiUi { tx: tx.clone(), ctx: ctx.clone(), cancel: cancel.clone() };
+            let mut ui = GuiUi {
+                tx: tx.clone(),
+                ctx: ctx.clone(),
+                cancel: cancel.clone(),
+            };
             let relay = crate::relay::parse_relay_address(&machine.address).map(|(_, r)| r);
-        let opts = ConnectOpts {
-            host: machine.address.clone(),
-            expect_fingerprint: machine.fingerprint.clone(),
-            name: None,
-            clipboard: false,
-            relay,
-        };
+            let opts = ConnectOpts {
+                host: machine.address.clone(),
+                expect_fingerprint: machine.fingerprint.clone(),
+                name: None,
+                clipboard: false,
+                relay,
+            };
             let dir = self.dir.clone();
             let ctx2 = ctx.clone();
             std::thread::spawn(move || {
@@ -384,24 +457,36 @@ impl FdApp {
             }
             _ => None,
         };
-        let Some((machine, index, attempt)) = due else { return };
+        let Some((machine, index, attempt)) = due else {
+            return;
+        };
         self.spawn_connect(machine, index, attempt, None, ctx);
     }
 
     /// Drain worker messages. Returns a finished connection, if any.
     fn poll_connect(&mut self) -> Option<Result<(Connected, Machine, Option<usize>)>> {
-        let Screen::Connecting(c) = &mut self.screen else { return None };
+        let Screen::Connecting(c) = &mut self.screen else {
+            return None;
+        };
         while let Ok(m) = c.rx.try_recv() {
             match m {
                 WorkerMsg::Status(s) => c.status = s,
                 WorkerMsg::Trust(p, reply) => c.trust = Some((p, reply)),
-                WorkerMsg::Done(r) => return Some(r.map(|conn| (conn, c.machine.clone(), c.index))),
+                WorkerMsg::Done(r) => {
+                    return Some(r.map(|conn| (conn, c.machine.clone(), c.index)))
+                }
             }
         }
         None
     }
 
-    fn connected(&mut self, conn: Connected, mut machine: Machine, index: Option<usize>, ctx: &egui::Context) {
+    fn connected(
+        &mut self,
+        conn: Connected,
+        mut machine: Machine,
+        index: Option<usize>,
+        ctx: &egui::Context,
+    ) {
         self.session_machine = Some((machine.clone(), index));
         // Remember what we learned: the pinned fingerprint, and quick connects.
         let fp = parse_fingerprint(&conn.host_fingerprint).ok().flatten();
@@ -551,7 +636,11 @@ impl FdApp {
         let Some(ed) = &mut self.editor else { return };
         let mut close = false;
         let mut save: Option<Machine> = None;
-        let title = if ed.index.is_some() { "Edit machine" } else { "Add machine" };
+        let title = if ed.index.is_some() {
+            "Edit machine"
+        } else {
+            "Add machine"
+        };
         egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
             egui::Grid::new("fd-edit").num_columns(2).spacing([8.0, 8.0]).show(ui, |ui| {
                 ui.label("Name");
@@ -597,10 +686,18 @@ impl FdApp {
         });
         if let Some(m) = save {
             let index = ed.index;
-            let old_address = index.and_then(|i| self.machines.get(i)).map(|o| o.address.clone());
+            let old_address = index
+                .and_then(|i| self.machines.get(i))
+                .map(|o| o.address.clone());
             let token = std::mem::take(&mut ed.relay_token);
             let clear = ed.clear_token;
-            if let Err(e) = update_saved_token(&self.dir, old_address.as_deref(), &m.address, token.trim(), clear) {
+            if let Err(e) = update_saved_token(
+                &self.dir,
+                old_address.as_deref(),
+                &m.address,
+                token.trim(),
+                clear,
+            ) {
                 ed.error = Some(format!("{e:#}"));
                 ed.relay_token = token;
                 return;
@@ -625,14 +722,18 @@ impl FdApp {
         };
         let name = m.name.clone();
         let (mut yes, mut no) = (false, false);
-        egui::Window::new("Remove machine").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
-            ui.label(format!("Remove “{name}” from the list?"));
-            ui.weak("Its pinned key stays in known_hosts.");
-            ui.horizontal(|ui| {
-                yes = ui.button("Remove").clicked();
-                no = ui.button("Cancel").clicked();
+        egui::Window::new("Remove machine")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!("Remove “{name}” from the list?"));
+                ui.weak("Its pinned key stays in known_hosts.");
+                ui.horizontal(|ui| {
+                    yes = ui.button("Remove").clicked();
+                    no = ui.button("Cancel").clicked();
+                });
             });
-        });
         if yes {
             let gone = self.machines.remove(i);
             // Forget its relay token unless another saved machine uses the same address.
@@ -649,7 +750,9 @@ impl FdApp {
     }
 
     fn connecting_ui(&mut self, ctx: &egui::Context) {
-        let Screen::Connecting(c) = &mut self.screen else { return };
+        let Screen::Connecting(c) = &mut self.screen else {
+            return;
+        };
         let mut cancel = false;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(ui.available_height() / 3.0);
@@ -771,7 +874,11 @@ pub fn run_gui(dir: &Path, conn: Option<Connected>) -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_app_id("freedomdesk")
-            .with_inner_size(if conn.is_some() { [1600.0, 900.0] } else { [760.0, 520.0] })
+            .with_inner_size(if conn.is_some() {
+                [1600.0, 900.0]
+            } else {
+                [760.0, 520.0]
+            })
             .with_min_inner_size([480.0, 320.0]),
         ..Default::default()
     };
@@ -795,7 +902,12 @@ mod tests {
     #[test]
     fn fingerprint_parsing() {
         assert_eq!(parse_fingerprint("").unwrap(), None);
-        assert_eq!(parse_fingerprint("l4o7lflsptvehw7urr6pvzwo").unwrap().unwrap(), "L4O7-LFLS-PTVE-HW7U-RR6P-VZWO");
+        assert_eq!(
+            parse_fingerprint("l4o7lflsptvehw7urr6pvzwo")
+                .unwrap()
+                .unwrap(),
+            "L4O7-LFLS-PTVE-HW7U-RR6P-VZWO"
+        );
         assert!(parse_fingerprint("L4O7-LFLS").is_err());
         assert!(parse_fingerprint("L4O7-LFLS-PTVE-HW7U-RR6P-VZW1").is_err()); // 1 is not base32
     }
@@ -808,17 +920,29 @@ mod tests {
         let b = "relay://home@wss://r2.example/v1/relay";
         // new machine with a typed token
         update_saved_token(&d, None, a, "viewer-token-1", false).unwrap();
-        assert_eq!(crate::relay::saved_token(&d, a).as_deref(), Some("viewer-token-1"));
+        assert_eq!(
+            crate::relay::saved_token(&d, a).as_deref(),
+            Some("viewer-token-1")
+        );
         // edit name only, token field left empty: kept
         update_saved_token(&d, Some(a), a, "", false).unwrap();
-        assert_eq!(crate::relay::saved_token(&d, a).as_deref(), Some("viewer-token-1"));
+        assert_eq!(
+            crate::relay::saved_token(&d, a).as_deref(),
+            Some("viewer-token-1")
+        );
         // address changed: token follows
         update_saved_token(&d, Some(a), b, "", false).unwrap();
         assert_eq!(crate::relay::saved_token(&d, a), None);
-        assert_eq!(crate::relay::saved_token(&d, b).as_deref(), Some("viewer-token-1"));
+        assert_eq!(
+            crate::relay::saved_token(&d, b).as_deref(),
+            Some("viewer-token-1")
+        );
         // replace token
         update_saved_token(&d, Some(b), b, "viewer-token-2", false).unwrap();
-        assert_eq!(crate::relay::saved_token(&d, b).as_deref(), Some("viewer-token-2"));
+        assert_eq!(
+            crate::relay::saved_token(&d, b).as_deref(),
+            Some("viewer-token-2")
+        );
         // switched to a direct address: token dropped
         update_saved_token(&d, Some(b), "100.1.2.3", "", false).unwrap();
         assert_eq!(crate::relay::saved_token(&d, b), None);
@@ -829,7 +953,9 @@ mod tests {
         // machines file never contains the token
         save_machines(&d, &[Machine::new("Home", a, "").unwrap()]).unwrap();
         update_saved_token(&d, None, a, "viewer-token-4", false).unwrap();
-        assert!(!std::fs::read_to_string(d.join("machines")).unwrap().contains("viewer-token-4"));
+        assert!(!std::fs::read_to_string(d.join("machines"))
+            .unwrap()
+            .contains("viewer-token-4"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -855,7 +981,14 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(machines_path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(machines_path(&dir))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
