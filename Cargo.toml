@@ -8,6 +8,7 @@ members = [
     "crates/fd-input",
     "crates/fd-relay-proto",
     "crates/fd-relay",
+    "crates/fd-viewer-core",
     "crates/freedomdesk",
 ]
 

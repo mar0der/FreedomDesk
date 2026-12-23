@@ -1157,6 +1157,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fd-viewer-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fd-capture",
+ "fd-codec",
+ "fd-crypto",
+ "fd-proto",
+ "log",
+ "zeroize",
+]
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
