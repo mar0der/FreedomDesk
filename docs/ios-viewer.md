@@ -1,7 +1,8 @@
 # iPhone / iPad viewer: implementation plan (SPEC 17.1, phase I1)
 
-Status: the portable Rust part exists and is tested on Linux (`crates/fd-viewer-core`, branch `ios-viewer`).
-Nothing Apple-side has been built or run: there is no Mac, Xcode or iPhone on the Linux box.
+Status (2026-12-23): I1a-I1d are written: the app is in [`ios/`](../ios/README.md) and the Rust core is ported to the
+current protocol. It has not been built with Xcode or run on an iPhone yet; see `ios/CLAUDE-REPORT.md`. The sections
+below are the original plan. Where they differ, `ios/README.md` and `gesture.rs` are right.
 
 ## 1. Architecture
 
@@ -57,17 +58,15 @@ All logic is in `gesture.rs` (tested). Direct-touch model; the finger is the poi
 | Gesture | Result |
 |---|---|
 | tap | move + left click at the touch point |
-| two quick taps within 400 ms / 40 pt | second click snapped to the first point (so the host sees a double click) |
-| one-finger drag | pointer follows the finger, no button (move/hover) |
-| long press 500 ms without moving | left button down; moving drags; lifting releases |
-| two-finger tap | right click at the midpoint |
-| two-finger pan | scroll wheel; content follows the fingers, 40 pt per notch |
+| two quick taps within 400 ms / 24 pt | second click snapped to the first point (so the host sees a double click) |
+| long press 500 ms without moving, or two-finger tap | right click |
+| one-finger drag | left-button drag from where the finger landed; in pan mode it moves the view |
 | pinch | local zoom only (up to 8x), centred on the fingers; nothing is sent except the debounced `SetView` |
-| three-finger drag | pan the zoomed view (local) |
+| two-finger drag | zoomed in: moves the view; whole screen, or pan mode: scroll wheel, 40 pt per notch |
+| three-finger drag | moves the zoomed view (local) |
 
-Decision: **long press = drag start**, not right click, because the two-finger tap already is the right click
-and holding a button is the only way to select text or move windows by touch.
-A second finger arriving during a held drag releases the button. Cancelled touches release too.
+Decision (changed from the first plan): the phone is mainly for clicking buttons, so long press is the right click
+and a plain drag holds the button. A second finger arriving during a drag releases it, as do cancelled touches.
 
 Mapping: view point -> screen pixel via `ViewXf`, then to 0..65535 with the same arithmetic as `viewer.rs`
 `norm` (`v / (full - 1)`). Taps on the letterbox margin are ignored; drags clamp to the screen edge.

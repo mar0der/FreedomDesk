@@ -1,0 +1,5 @@
+module FreedomDeskCore {
+    header "freedomdesk.h"
+    link "c++"
+    export *
+}

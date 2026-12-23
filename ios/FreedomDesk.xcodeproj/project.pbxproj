@@ -1,0 +1,559 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		04C186629FB83594E3199CCA /* ModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C374A7DDB6CB03AAC160F55 /* ModelTests.swift */; };
+		1AF4DEE1A70084D87200FCB1 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF1A6635AF7DB37F3038C1CC /* Platform.swift */; };
+		20342C6F71986540ADF8A383 /* FreedomDeskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ABEE12251D548A59A46A0B0 /* FreedomDeskApp.swift */; };
+		21F3DB2F1D2D8A83420C6CDE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B7AF8497A07889891DE1F14E /* Assets.xcassets */; };
+		23E1BEAB86F17B00D4D9EE90 /* TouchGestures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 564AB832B8D6F5113C4AD112 /* TouchGestures.swift */; };
+		2A6399D17B1966AE3C79827A /* Keys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C34E61B6FCAE0488DB7F7F94 /* Keys.swift */; };
+		2E615C742F9788082645F057 /* CoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 004252BE78812DDEA513DEF5 /* CoreTests.swift */; };
+		31A2A98BAA3A1364DD8EFF52 /* Fingerprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = E34E53979C1E22FD55227DE3 /* Fingerprint.swift */; };
+		333280C30E1C217578A39013 /* HostAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC91BF05207902CC5A09505C /* HostAddress.swift */; };
+		43FD5691278674983002CFC3 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C85206A9C18E7D1B46CD565E /* Theme.swift */; };
+		4709367403C439C0F7EDDD37 /* MachineEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39FA906F644E8FDABC6DDF28 /* MachineEditor.swift */; };
+		4C76CD0AB4B3C41AF44B96D9 /* LauncherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 482873383EF900D8FB78BA37 /* LauncherView.swift */; };
+		54105F62F54BC2B16D111550 /* CoreImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = D70BA9AA34B8428ADE10A8EC /* CoreImages.swift */; };
+		54854C22154446CB1C8A594B /* IdentityStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 656920E28141BC2FA5FCA848 /* IdentityStore.swift */; };
+		6CB12368C04E4E422FE1BADB /* RemoteConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 524DAD5950CE54F6594297EC /* RemoteConnection.swift */; };
+		AD9C7E7667638FDDAE397CD6 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEC44E7D59B506E026A411F8 /* AppModel.swift */; };
+		BB5D9DBD58C121258066F8B2 /* ViewRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = D95D76A0BC70EA4B69263F42 /* ViewRequest.swift */; };
+		DFF4AE72BE9367435EA3964D /* Machine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D76C9F981E811653143F307F /* Machine.swift */; };
+		E0D978EA14809369E9573DC4 /* FreedomDeskCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 44BD67E163022B02C0877712 /* FreedomDeskCore.xcframework */; };
+		E36E91E730337630008DABA2 /* libc++.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 2CD15A0CB64CE4FD1E8B3235 /* libc++.tbd */; };
+		F307F88DCD5BF9C4D4FED78B /* CoreSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8466BBA4BC1C4938CE052EAC /* CoreSession.swift */; };
+		F4E51BB6F81A0953979797EA /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DFE7520CA4677E82DF3F56E6 /* Security.framework */; };
+		F822808434791DBC8C9A099A /* RemoteScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C64C6EF318600A1FE08D3E8 /* RemoteScreenView.swift */; };
+		F8A9AB0CB2B9FA8BECB72D12 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0127DE8F3EA2BAA74B908F /* SessionView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		F5A2921A0BBC86FE90E04201 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6AC64AF178FD3110D6370BF2 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6C7FE592FAEBFA37905FC4E8;
+			remoteInfo = FreedomDesk;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		004252BE78812DDEA513DEF5 /* CoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreTests.swift; sourceTree = "<group>"; };
+		01942A433963176E9CB4AA7C /* FreedomDesk.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = FreedomDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1C64C6EF318600A1FE08D3E8 /* RemoteScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteScreenView.swift; sourceTree = "<group>"; };
+		2CD15A0CB64CE4FD1E8B3235 /* libc++.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = "libc++.tbd"; path = "usr/lib/libc++.tbd"; sourceTree = SDKROOT; };
+		354B815FA63754B1BDC130AA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		39FA906F644E8FDABC6DDF28 /* MachineEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MachineEditor.swift; sourceTree = "<group>"; };
+		3C374A7DDB6CB03AAC160F55 /* ModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelTests.swift; sourceTree = "<group>"; };
+		44BD67E163022B02C0877712 /* FreedomDeskCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = FreedomDeskCore.xcframework; path = build/FreedomDeskCore.xcframework; sourceTree = "<group>"; };
+		482873383EF900D8FB78BA37 /* LauncherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LauncherView.swift; sourceTree = "<group>"; };
+		4ABEE12251D548A59A46A0B0 /* FreedomDeskApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreedomDeskApp.swift; sourceTree = "<group>"; };
+		524DAD5950CE54F6594297EC /* RemoteConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConnection.swift; sourceTree = "<group>"; };
+		564AB832B8D6F5113C4AD112 /* TouchGestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchGestures.swift; sourceTree = "<group>"; };
+		5F71CA84E1A2C9A14B5624B2 /* FreedomDeskTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = FreedomDeskTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		656920E28141BC2FA5FCA848 /* IdentityStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IdentityStore.swift; sourceTree = "<group>"; };
+		8466BBA4BC1C4938CE052EAC /* CoreSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreSession.swift; sourceTree = "<group>"; };
+		8B0127DE8F3EA2BAA74B908F /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
+		B7AF8497A07889891DE1F14E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C34E61B6FCAE0488DB7F7F94 /* Keys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keys.swift; sourceTree = "<group>"; };
+		C85206A9C18E7D1B46CD565E /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		D70BA9AA34B8428ADE10A8EC /* CoreImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreImages.swift; sourceTree = "<group>"; };
+		D76C9F981E811653143F307F /* Machine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Machine.swift; sourceTree = "<group>"; };
+		D95D76A0BC70EA4B69263F42 /* ViewRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewRequest.swift; sourceTree = "<group>"; };
+		DC91BF05207902CC5A09505C /* HostAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostAddress.swift; sourceTree = "<group>"; };
+		DFE7520CA4677E82DF3F56E6 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		E34E53979C1E22FD55227DE3 /* Fingerprint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fingerprint.swift; sourceTree = "<group>"; };
+		EEC44E7D59B506E026A411F8 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		EF1A6635AF7DB37F3038C1CC /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		2B571AB3EAF8A2CAB0D6EB70 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E0D978EA14809369E9573DC4 /* FreedomDeskCore.xcframework in Frameworks */,
+				F4E51BB6F81A0953979797EA /* Security.framework in Frameworks */,
+				E36E91E730337630008DABA2 /* libc++.tbd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		147A0D2D8B3F711C22D5EC54 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				EEC44E7D59B506E026A411F8 /* AppModel.swift */,
+				4ABEE12251D548A59A46A0B0 /* FreedomDeskApp.swift */,
+				524DAD5950CE54F6594297EC /* RemoteConnection.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		292AF888BCAE9442C68F7C68 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				482873383EF900D8FB78BA37 /* LauncherView.swift */,
+				39FA906F644E8FDABC6DDF28 /* MachineEditor.swift */,
+				1C64C6EF318600A1FE08D3E8 /* RemoteScreenView.swift */,
+				8B0127DE8F3EA2BAA74B908F /* SessionView.swift */,
+				C85206A9C18E7D1B46CD565E /* Theme.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		4C22356C4240A4CF313D818B /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				44BD67E163022B02C0877712 /* FreedomDeskCore.xcframework */,
+				2CD15A0CB64CE4FD1E8B3235 /* libc++.tbd */,
+				DFE7520CA4677E82DF3F56E6 /* Security.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		5CECF23D36E0C465C02A9054 /* FreedomDesk */ = {
+			isa = PBXGroup;
+			children = (
+				B7AF8497A07889891DE1F14E /* Assets.xcassets */,
+				354B815FA63754B1BDC130AA /* Info.plist */,
+				147A0D2D8B3F711C22D5EC54 /* App */,
+				DF8FA4FB9CB104EE5EFCF48C /* Core */,
+				9753011F8C5BC92585C21150 /* Model */,
+				292AF888BCAE9442C68F7C68 /* UI */,
+			);
+			path = FreedomDesk;
+			sourceTree = "<group>";
+		};
+		7E218B277847A8EA926AE7FE = {
+			isa = PBXGroup;
+			children = (
+				5CECF23D36E0C465C02A9054 /* FreedomDesk */,
+				F78A8476200B0A9EDC51C87B /* FreedomDeskTests */,
+				4C22356C4240A4CF313D818B /* Frameworks */,
+				F1005091F00F9312FA8AAA9F /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		9753011F8C5BC92585C21150 /* Model */ = {
+			isa = PBXGroup;
+			children = (
+				E34E53979C1E22FD55227DE3 /* Fingerprint.swift */,
+				DC91BF05207902CC5A09505C /* HostAddress.swift */,
+				C34E61B6FCAE0488DB7F7F94 /* Keys.swift */,
+				D76C9F981E811653143F307F /* Machine.swift */,
+				EF1A6635AF7DB37F3038C1CC /* Platform.swift */,
+				D95D76A0BC70EA4B69263F42 /* ViewRequest.swift */,
+			);
+			path = Model;
+			sourceTree = "<group>";
+		};
+		DF8FA4FB9CB104EE5EFCF48C /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				D70BA9AA34B8428ADE10A8EC /* CoreImages.swift */,
+				8466BBA4BC1C4938CE052EAC /* CoreSession.swift */,
+				656920E28141BC2FA5FCA848 /* IdentityStore.swift */,
+				564AB832B8D6F5113C4AD112 /* TouchGestures.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		F1005091F00F9312FA8AAA9F /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				01942A433963176E9CB4AA7C /* FreedomDesk.app */,
+				5F71CA84E1A2C9A14B5624B2 /* FreedomDeskTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		F78A8476200B0A9EDC51C87B /* FreedomDeskTests */ = {
+			isa = PBXGroup;
+			children = (
+				004252BE78812DDEA513DEF5 /* CoreTests.swift */,
+				3C374A7DDB6CB03AAC160F55 /* ModelTests.swift */,
+			);
+			path = FreedomDeskTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1DC946927906039578A3CFCC /* FreedomDeskTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BD8D57EDA3F1034D974D05A9 /* Build configuration list for PBXNativeTarget "FreedomDeskTests" */;
+			buildPhases = (
+				7AE21DA8294C80B9626EAC95 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D84D347593669A9EB0820682 /* PBXTargetDependency */,
+			);
+			name = FreedomDeskTests;
+			packageProductDependencies = (
+			);
+			productName = FreedomDeskTests;
+			productReference = 5F71CA84E1A2C9A14B5624B2 /* FreedomDeskTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		6C7FE592FAEBFA37905FC4E8 /* FreedomDesk */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 10B1197144FD1870E9405443 /* Build configuration list for PBXNativeTarget "FreedomDesk" */;
+			buildPhases = (
+				0145AF1186AB97C5236D96B1 /* Sources */,
+				80CDFE83F8678D5EA398DAFE /* Resources */,
+				2B571AB3EAF8A2CAB0D6EB70 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FreedomDesk;
+			packageProductDependencies = (
+			);
+			productName = FreedomDesk;
+			productReference = 01942A433963176E9CB4AA7C /* FreedomDesk.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		6AC64AF178FD3110D6370BF2 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					1DC946927906039578A3CFCC = {
+						ProvisioningStyle = Automatic;
+					};
+					6C7FE592FAEBFA37905FC4E8 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 92A69E61A2E86BAA23623896 /* Build configuration list for PBXProject "FreedomDesk" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 7E218B277847A8EA926AE7FE;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				6C7FE592FAEBFA37905FC4E8 /* FreedomDesk */,
+				1DC946927906039578A3CFCC /* FreedomDeskTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		80CDFE83F8678D5EA398DAFE /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				21F3DB2F1D2D8A83420C6CDE /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0145AF1186AB97C5236D96B1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AD9C7E7667638FDDAE397CD6 /* AppModel.swift in Sources */,
+				54105F62F54BC2B16D111550 /* CoreImages.swift in Sources */,
+				F307F88DCD5BF9C4D4FED78B /* CoreSession.swift in Sources */,
+				31A2A98BAA3A1364DD8EFF52 /* Fingerprint.swift in Sources */,
+				20342C6F71986540ADF8A383 /* FreedomDeskApp.swift in Sources */,
+				333280C30E1C217578A39013 /* HostAddress.swift in Sources */,
+				54854C22154446CB1C8A594B /* IdentityStore.swift in Sources */,
+				2A6399D17B1966AE3C79827A /* Keys.swift in Sources */,
+				4C76CD0AB4B3C41AF44B96D9 /* LauncherView.swift in Sources */,
+				DFF4AE72BE9367435EA3964D /* Machine.swift in Sources */,
+				4709367403C439C0F7EDDD37 /* MachineEditor.swift in Sources */,
+				1AF4DEE1A70084D87200FCB1 /* Platform.swift in Sources */,
+				6CB12368C04E4E422FE1BADB /* RemoteConnection.swift in Sources */,
+				F822808434791DBC8C9A099A /* RemoteScreenView.swift in Sources */,
+				F8A9AB0CB2B9FA8BECB72D12 /* SessionView.swift in Sources */,
+				43FD5691278674983002CFC3 /* Theme.swift in Sources */,
+				23E1BEAB86F17B00D4D9EE90 /* TouchGestures.swift in Sources */,
+				BB5D9DBD58C121258066F8B2 /* ViewRequest.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7AE21DA8294C80B9626EAC95 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2E615C742F9788082645F057 /* CoreTests.swift in Sources */,
+				04C186629FB83594E3199CCA /* ModelTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D84D347593669A9EB0820682 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6C7FE592FAEBFA37905FC4E8 /* FreedomDesk */;
+			targetProxy = F5A2921A0BBC86FE90E04201 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		36BC36A1B2C54EB4D5958AD9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		3D33594444D0ACFCB4EC88AD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"build\"",
+				);
+				INFOPLIST_FILE = FreedomDesk/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.petarpetkov.freedomdesk.viewer;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		6970AFB4F3324338D6DA5167 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.petarpetkov.freedomdesk.viewer.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FreedomDesk.app/FreedomDesk";
+			};
+			name = Debug;
+		};
+		932BD722B77CE0EA2AE67C98 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		DC402FE3981FE0D6B7A280CF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.petarpetkov.freedomdesk.viewer.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FreedomDesk.app/FreedomDesk";
+			};
+			name = Release;
+		};
+		EE64F1944C9B319AFF1AC0A6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"build\"",
+				);
+				INFOPLIST_FILE = FreedomDesk/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.petarpetkov.freedomdesk.viewer;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		10B1197144FD1870E9405443 /* Build configuration list for PBXNativeTarget "FreedomDesk" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EE64F1944C9B319AFF1AC0A6 /* Debug */,
+				3D33594444D0ACFCB4EC88AD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		92A69E61A2E86BAA23623896 /* Build configuration list for PBXProject "FreedomDesk" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				932BD722B77CE0EA2AE67C98 /* Debug */,
+				36BC36A1B2C54EB4D5958AD9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		BD8D57EDA3F1034D974D05A9 /* Build configuration list for PBXNativeTarget "FreedomDeskTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6970AFB4F3324338D6DA5167 /* Debug */,
+				DC402FE3981FE0D6B7A280CF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 6AC64AF178FD3110D6370BF2 /* Project object */;
+}
