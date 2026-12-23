@@ -2,13 +2,47 @@
 //!
 //! Backends:
 //! - Linux X11 (`x11` module): MIT-SHM fast path, plain `GetImage` fallback.
-//! - Linux Wayland / PipeWire, macOS ScreenCaptureKit, Windows DXGI: not implemented yet.
+//! - macOS (`macos` module): ScreenCaptureKit, main display.
+//! - Linux Wayland / PipeWire, Windows DXGI: not implemented yet.
 
 #[cfg(target_os = "linux")]
 mod x11;
 
 #[cfg(target_os = "linux")]
 pub use x11::X11Capturer;
+
+/// Pure helpers for the macOS backend; tested on every platform.
+#[cfg(any(target_os = "macos", test))]
+mod mac_util;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use mac_util::{ConsoleState, SCREEN_PERMISSION_HELP};
+#[cfg(target_os = "macos")]
+pub use macos::{console_state, request_screen_recording, screen_recording_granted, MacCapturer};
+
+/// Hints for backends that can scale or pace the capture themselves (macOS).
+/// X11 always grabs the root window at native size and ignores them.
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureOptions {
+    /// Frames are scaled down (never up) to fit, keeping the aspect ratio.
+    pub max_width: u32,
+    pub max_height: u32,
+    pub fps: f32,
+    /// Initial [`Capturer::set_draw_cursor`] state.
+    pub draw_cursor: bool,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            max_width: u32::MAX,
+            max_height: u32::MAX,
+            fps: 30.0,
+            draw_cursor: true,
+        }
+    }
+}
 
 /// One captured frame, 32 bpp **BGRX** (bytes in memory: B, G, R, X), top-down rows.
 pub struct Frame {
@@ -232,6 +266,18 @@ impl std::error::Error for ScreenResized {}
 
 /// Open the best capturer for this platform/session.
 pub fn open_default() -> anyhow::Result<Box<dyn Capturer>> {
+    open_with(&CaptureOptions::default())
+}
+
+/// [`open_default`] with hints (see [`CaptureOptions`]).
+#[cfg(target_os = "macos")]
+pub fn open_with(opts: &CaptureOptions) -> anyhow::Result<Box<dyn Capturer>> {
+    Ok(Box::new(MacCapturer::open(opts)?))
+}
+
+/// [`open_default`] with hints (see [`CaptureOptions`]).
+#[cfg(not(target_os = "macos"))]
+pub fn open_with(_opts: &CaptureOptions) -> anyhow::Result<Box<dyn Capturer>> {
     platform_open_default()
 }
 
@@ -252,7 +298,7 @@ fn platform_open_default() -> anyhow::Result<Box<dyn Capturer>> {
     )
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn platform_open_default() -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::bail!("fd-capture: screen capture is not supported on this platform yet")
 }
