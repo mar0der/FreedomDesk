@@ -107,7 +107,7 @@ enum Cmd {
         #[arg(long)]
         forget: bool,
     },
-    /// (internal) Show the host-side consent dialog. Exit code 0 = allowed.
+    /// (internal) Show the host-side consent dialog. Exit code 42 = allowed.
     #[command(hide = true)]
     Consent(consent::ConsentArgs),
 }

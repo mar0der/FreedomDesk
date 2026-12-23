@@ -1,12 +1,16 @@
 //! Host-side consent prompt (attended mode, SPEC P0-6).
 //!
 //! Runs as a short-lived child process (`freedomdesk consent …`) so the host
-//! agent itself never needs a GUI event loop. Exit code 0 = allowed; anything
-//! else (Deny, timeout, window closed, no display) = denied.
+//! agent itself never needs a GUI event loop. Only [`EXIT_ALLOW`]
+//! means allowed; anything else (Deny, timeout, window closed, no display) is a
+//! denial. That includes 0: on macOS, Quit (Cmd+Q) ends the process with 0.
 
 use anyhow::{Context, Result};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// Exit code of the dialog when the user clicked Allow, and only then.
+const EXIT_ALLOW: i32 = 42;
 
 #[derive(clap::Args)]
 pub struct ConsentArgs {
@@ -78,7 +82,7 @@ impl Outcome {
 
 const POLL: Duration = Duration::from_millis(100);
 
-/// Run the dialog child and wait for its exit status (0 = allowed). Kills it
+/// Run the dialog child and wait for its exit status ([`EXIT_ALLOW`] = allowed). Kills it
 /// at `deadline_after` or as soon as `still_wanted` says the request is moot.
 /// Generic over the command so tests can use a plain process (no UI).
 fn wait_for_answer(mut cmd: Command, deadline_after: Duration, still_wanted: &mut dyn FnMut() -> bool) -> Result<Outcome> {
@@ -86,7 +90,7 @@ fn wait_for_answer(mut cmd: Command, deadline_after: Duration, still_wanted: &mu
     let deadline = Instant::now() + deadline_after;
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(if status.success() { Outcome::Allowed } else { Outcome::Denied });
+            return Ok(if status.code() == Some(EXIT_ALLOW) { Outcome::Allowed } else { Outcome::Denied });
         }
         let outcome = if Instant::now() > deadline {
             Some(Outcome::TimedOut)
@@ -134,7 +138,7 @@ impl eframe::App for Dialog {
                 }
                 ui.add_space(24.0);
                 if ui.button(egui::RichText::new("  Allow  ").size(18.0)).clicked() {
-                    std::process::exit(0);
+                    std::process::exit(EXIT_ALLOW);
                 }
             });
             ui.add_space(8.0);
@@ -181,9 +185,12 @@ mod tests {
 
     #[test]
     fn exit_status_is_the_answer() {
-        assert_eq!(wait_for_answer(sh("exit 0"), Duration::from_secs(5), &mut || true).unwrap(), Outcome::Allowed);
-        assert_eq!(wait_for_answer(sh("exit 1"), Duration::from_secs(5), &mut || true).unwrap(), Outcome::Denied);
-        assert_eq!(wait_for_answer(sh("exit 2"), Duration::from_secs(5), &mut || true).unwrap(), Outcome::Denied);
+        let answer = |script: &str| wait_for_answer(sh(script), Duration::from_secs(5), &mut || true).unwrap();
+        assert_eq!(answer(&format!("exit {EXIT_ALLOW}")), Outcome::Allowed);
+        // 0 is what quitting the app (Cmd+Q on macOS) produces: not consent.
+        for script in ["exit 0", "exit 1", "exit 2", "kill -9 $$"] {
+            assert_eq!(answer(script), Outcome::Denied, "{script}");
+        }
     }
 
     #[test]
