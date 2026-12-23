@@ -347,11 +347,37 @@ impl ShutdownHandle {
             let rc = unsafe { libc::ioctl(self.0.as_raw_fd(), SIOCOUTQNSD as _, &mut n) };
             (rc == 0 && n >= 0).then_some(n as usize)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: an all-zero tcp_connection_info is a valid value (integers only).
+            let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of_val(&info) as libc::socklen_t;
+            // SAFETY: `info` and `len` are valid for the kernel to write to.
+            let rc = unsafe {
+                libc::getsockopt(
+                    self.0.as_raw_fd(),
+                    libc::IPPROTO_TCP,
+                    libc::TCP_CONNECTION_INFO,
+                    (&mut info as *mut libc::tcp_connection_info).cast(),
+                    &mut len,
+                )
+            };
+            (rc == 0).then(|| unsent_bytes(info.tcpi_snd_sbbytes, info.tcpi_snd_cwnd, info.tcpi_snd_wnd))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             None
         }
     }
+}
+
+/// macOS counts data in flight as part of the send buffer. Up to one window of
+/// it can be in flight; only the rest is waiting, so a long round trip on a
+/// healthy link does not look like congestion.
+#[cfg(any(target_os = "macos", test))]
+fn unsent_bytes(send_buffer: u32, cwnd: u32, peer_window: u32) -> usize {
+    send_buffer.saturating_sub(cwnd.min(peer_window)) as usize
 }
 
 impl SecureReader {
@@ -728,6 +754,14 @@ fn check_private_perms(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn unsent_excludes_data_in_flight() {
+        assert_eq!(unsent_bytes(0, 14_600, 65_535), 0);
+        assert_eq!(unsent_bytes(10_000, 14_600, 65_535), 0, "all in flight");
+        assert_eq!(unsent_bytes(100_000, 14_600, 65_535), 85_400);
+        assert_eq!(unsent_bytes(100_000, 200_000, 65_535), 34_465, "peer window limits");
+    }
 
     #[test]
     fn peer_closed_detects_hangup_without_consuming() {
