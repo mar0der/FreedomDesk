@@ -20,8 +20,10 @@ mod keymap;
 mod launcher;
 mod mcp;
 mod netpolicy;
+mod platform;
 mod relay;
 mod session_kind;
+mod theme;
 #[cfg(target_os = "linux")]
 mod service;
 mod viewer;
