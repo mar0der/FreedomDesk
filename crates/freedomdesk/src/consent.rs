@@ -154,6 +154,7 @@ pub fn run(args: ConsentArgs) -> Result<()> {
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("FreedomDesk — allow remote access?")
+            .with_icon(crate::theme::app_icon())
             .with_inner_size([480.0, 300.0])
             .with_always_on_top()
             .with_resizable(false),
