@@ -230,7 +230,7 @@ Policy: never expose host agent ports on `0.0.0.0` public internet by default; b
 - **Limits (defaults; `--max-conns`, `--max-conns-per-ip`, `--max-wait-secs`, `--idle-timeout-secs`, `--max-session-secs`):** handshake 10 s; control frame 1 KiB; WS message 256 KiB; 256 connections, 16 per IP (loopback/nginx exempt — rate/conn limits per client IP live in nginx); keepalive 25 s while waiting; max wait 1 h; idle 15 min; max session 12 h.
 - **Per session:** one waiting host + one waiting viewer (a newer registration replaces the older one) and one active pair (a new pair closes the old). Hosts re-register automatically; viewers give up after 45 s with "host not connected".
 - **Client errors** are typed (`RelayError`: unreachable, timeout, TLS, auth, host offline, expired, replaced) and mapped to actionable messages; tokens never appear in errors or logs.
-- **Mac host:** uses the same `--relay` registration as Linux once M7 exists. **Windows host:** out of scope (viewer only).
+- **Mac host:** uses the same `--relay` registration as Linux. **Windows host:** out of scope (viewer only).
 - Not yet: TOML config, metrics endpoint, pairing-entry expiry dates, STUN/direct upgrade.
 
 ---
@@ -277,7 +277,7 @@ Policy: never expose host agent ports on `0.0.0.0` public internet by default; b
 | **M4** | Unattended + join code | Service mode; mum-ready quick support |
 | **M5** | Files + clipboard + multi-monitor | P1 support basics |
 | **M6** | Relay + STUN | `fd-relay` (pairing, WSS, hardened limits — §7.1); direct Tailscale/LAN kept; Windows viewer (GUI subsystem, saved relay tokens, reproducible build) + agent/MCP on branch `windows-viewer-relay`; STUN TBD |
-| **M7** | macOS/Windows hosts | Permission UX polished |
+| **M7** | macOS/Windows hosts | Permission UX polished. macOS host for a logged-in user: branch `macos-host` ([docs/macos-host.md](docs/macos-host.md)), native test pending; login window = H6; Windows host not started |
 | **M8** | HW encode + audio + recording | Parsec/NoMachine class feel |
 | **M9** | Mobile viewer + 2FA + audit polish | TeamViewer-class support kit |
 | **M10** | Crash reporter + packaging | Deb/Rpm/MSI/DMG; FreedomOffice-style toast→issue |

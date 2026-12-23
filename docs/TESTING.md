@@ -40,8 +40,8 @@ Unattended (skip the dialog for a known viewer): on the viewer run `freedomdesk 
 
 ## T3 — Petar's MacBook Air (Apple Silicon) viewer → the21th
 
-The Mac build is **viewer-only** (`host` says "Linux-only for now"). The viewer needs no
-macOS permissions (it doesn't capture or inject anything locally).
+The viewer needs no macOS permissions (it doesn't capture or inject anything locally).
+Hosting a Mac does: see T4 and [macos-host.md](macos-host.md).
 
 **The app (recommended, no terminal):** `FreedomDesk-macos-aarch64.app.zip` from the CI
 artifact `freedomdesk-macos-aarch64` (or a release, once Petar OKs one). Unzip, move
@@ -95,3 +95,26 @@ Checklist: same as T2, plus Mac specifics —
 - [ ] clicks land exactly under the cursor at fit, 1:1 and 400%
 - [ ] app: double-click launches; add / edit / remove a machine; quick connect; Disconnect → list
 - [ ] app: lock the21th (Super+L) from the viewer, unlock by typing the password
+
+## T4 — a Mac as host
+
+Setup and permissions: [macos-host.md](macos-host.md). Not run on a real Mac yet; everything
+below is open. First alone on the Mac, then from the20th and from another Mac:
+
+- [ ] `cargo test -p fd-capture -p fd-input -p fd-crypto -p freedomdesk`
+- [ ] `cargo run -p fd-capture --example snap` writes a correct picture (colors, not upside down)
+- [ ] `freedomdesk permissions` is right before and after granting; `--request` shows both prompts
+- [ ] host without Screen Recording: the viewer is told why; after granting, the host restarts itself
+- [ ] host without Accessibility: the session is view-only and the log says so
+- [ ] `freedomdesk id` is the same as before hosting; an existing viewer connects unchanged
+- [ ] consent dialog appears in front; Allow, Deny and timeout work; it closes when the viewer leaves
+- [ ] pointer lands exactly where clicked (Retina and scaled modes); double-click, drag, right-click, scroll direction
+- [ ] typing: `ls -la | grep x`, `здравей`, `é€😀`; Shift+arrows, Option+arrows, F-keys, Backspace / Delete
+- [ ] Ctrl+C in Terminal; with `--ctrl-as-command`, Cmd+C / Cmd+V from a Mac viewer
+- [ ] cursor shape changes (I-beam, hand), or a plain arrow if macOS no longer reports it
+- [ ] resolution change and unplugging / plugging a monitor during a session: picture and pointer recover
+- [ ] display asleep before connecting: it wakes; idle desktop: host CPU near zero
+- [ ] menu bar "stop sharing" ends the session; clipboard both ways with `--clipboard`
+- [ ] lock the Mac during a session: does the picture continue, and does typing the password unlock it?
+- [ ] a key without the `login` scope is disconnected when the Mac locks
+- [ ] `macos-host-agent.sh install`, log out and in, `status`, `uninstall`

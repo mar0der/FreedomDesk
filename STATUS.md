@@ -1,6 +1,11 @@
 # STATUS — FreedomDesk PO (the21th)
 
-_Last updated: 2026-12-05 — branch `windows-viewer-relay` (the20th, desk-win-builder)_
+_Last updated: 2026-12-23 — branch `macos-host` (the20th)_
+
+## Now (macos-host @ the20th, M7)
+- **macOS host implemented, not yet run on a Mac.** ScreenCaptureKit capture, CGEvent input, `freedomdesk permissions`, LaunchAgent (`scripts/macos-host-agent.sh`); same port, protocol, identity, access list, consent and audit as Linux. Usage and limits: `docs/macos-host.md`. Checked on the20th only: Linux tests, plus clippy of the whole binary for `aarch64-apple-darwin` (`cargo-zigbuild clippy`, no linking).
+- **Next:** native build and checklist T4 (`docs/TESTING.md`) on the Mac mini. **Petar:** allow Screen Recording + Accessibility at the Mac (cannot be done remotely).
+- Lock check on macOS fails closed (Linux finding below unchanged).
 
 ## Now (windows-viewer-relay @ the20th, Phase A)
 - **UI refresh (23 Dec, branch `ui-refresh-icon`, local):** new app icon (`packaging/macos/make-icon.sh`), light/dark palette, machine cards with platform colors (sidecar `<config>/machine-platforms`). Not checked on a real Mac or Windows desktop yet.
@@ -47,7 +52,8 @@ No merge to main, tag or release without Petar's OK. Decisions: outbox/DECISIONS
 | M4 | Join code + autostart (service now covers autostart) | ⏳ |
 | I1 / A1–A2 | iPhone viewer, controlling agents (plan only) | 📝 SPEC §17 |
 | **M6** | Relay (fd-relay, WSS path) | 🔶 branch `windows-viewer-relay` |
-| M5, M7–M10 | Clipboard/files, Mac/Win hosts, HW encode, packaging/crash reporter | ⏳ |
+| **M7** | macOS host (Windows host not started) | 🔶 branch `macos-host`, native test pending |
+| M5, M8–M10 | Clipboard/files, HW encode, packaging/crash reporter | ⏳ |
 
 ## Decisions (taken)
 - One binary; TCP + Noise_XX; postcard; protocol v2.
