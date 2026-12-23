@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>FreedomDesk</title>
+  <defs>
+    <linearGradient id="bg" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#2BE3BE"/>
+      <stop offset="0.48" stop-color="#1C9DF2"/>
+      <stop offset="1" stop-color="#4A4DF0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.25" cy="0.05" r="0.8">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#16386F"/>
+      <stop offset="1" stop-color="#0F1F4D"/>
+    </linearGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DCE9FF"/>
+    </linearGradient>
+    <linearGradient id="cursor" x1="0.1" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#FFB64A"/>
+      <stop offset="1" stop-color="#FF5C5C"/>
+    </linearGradient>
+    <filter id="drop" x="-20%" y="-20%" width="140%" height="150%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="190%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <clipPath id="screen"><rect x="252" y="292" width="520" height="336" rx="28"/></clipPath>
+    <clipPath id="clip"><path d="M383.41 100L640.59 100C722.19 100 763 100 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C924 261 924 301.81 924 383.41L924 640.59C924 722.19 924 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 924 722.19 924 640.59 924L383.41 924C301.81 924 261 924 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C100 763 100 722.19 100 640.59L100 383.41C100 301.81 100 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 100 301.81 100 383.41 100Z"/></clipPath>
+  </defs>
+  <!-- macOS icon grid: 824 px continuous-corner squircle, 100 px margin -->
+  <path d="M383.41 100L640.59 100C722.19 100 763 100 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C924 261 924 301.81 924 383.41L924 640.59C924 722.19 924 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 924 722.19 924 640.59 924L383.41 924C301.81 924 261 924 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C100 763 100 722.19 100 640.59L100 383.41C100 301.81 100 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 100 301.81 100 383.41 100Z" transform="translate(0 12)" fill="#0A1A4A" opacity="0.35" filter="url(#drop)"/>
+  <path d="M383.41 100L640.59 100C722.19 100 763 100 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C924 261 924 301.81 924 383.41L924 640.59C924 722.19 924 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 924 722.19 924 640.59 924L383.41 924C301.81 924 261 924 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C100 763 100 722.19 100 640.59L100 383.41C100 301.81 100 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 100 301.81 100 383.41 100Z" fill="url(#bg)"/>
+  <path d="M383.41 100L640.59 100C722.19 100 763 100 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C924 261 924 301.81 924 383.41L924 640.59C924 722.19 924 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 924 722.19 924 640.59 924L383.41 924C301.81 924 261 924 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C100 763 100 722.19 100 640.59L100 383.41C100 301.81 100 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 100 301.81 100 383.41 100Z" fill="url(#glow)"/>
+  <!-- display -->
+  <g fill="#081338" opacity="0.30" filter="url(#soft)">
+    <rect x="222" y="284" width="580" height="396" rx="52"/>
+  </g>
+  <path d="M452 640H572L586 742H438Z" fill="#C3D6FA"/>
+  <rect x="382" y="728" width="260" height="36" rx="18" fill="#F4F8FF"/>
+  <rect x="222" y="262" width="580" height="396" rx="52" fill="url(#bezel)"/>
+  <rect x="252" y="292" width="520" height="336" rx="28" fill="url(#glass)"/>
+  <!-- remote wallpaper: soft waves, deliberately no lines or letters -->
+  <g clip-path="url(#screen)">
+    <path d="M252 470C330 400 420 420 500 478S690 560 772 470V640H252Z" fill="#1C9DF2" opacity="0.55"/>
+    <path d="M252 548C340 490 430 520 520 560S700 600 772 540V640H252Z" fill="#2BE3BE" opacity="0.75"/>
+  </g>
+  <path d="M0 0L0 136L32 106L53 155L78 144L57 97L101 97Z" transform="translate(508 426) scale(2.4)" fill="#081338" stroke="#081338" stroke-width="24" stroke-linejoin="round" opacity="0.38" filter="url(#soft)"/>
+  <path d="M0 0L0 136L32 106L53 155L78 144L57 97L101 97Z" transform="translate(508 410) scale(2.4)" fill="#fff" stroke="#fff" stroke-width="24" stroke-linejoin="round"/>
+  <path d="M0 0L0 136L32 106L53 155L78 144L57 97L101 97Z" transform="translate(508 410) scale(2.4)" fill="url(#cursor)" stroke="url(#cursor)" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M383.41 100L640.59 100C722.19 100 763 100 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C924 261 924 301.81 924 383.41L924 640.59C924 722.19 924 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 924 722.19 924 640.59 924L383.41 924C301.81 924 261 924 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C100 763 100 722.19 100 640.59L100 383.41C100 301.81 100 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 100 301.81 100 383.41 100Z" clip-path="url(#clip)" fill="none" stroke="#fff" stroke-opacity="0.28" stroke-width="8"/>
+</svg>
