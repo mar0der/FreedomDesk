@@ -20,6 +20,7 @@ mod keymap;
 mod launcher;
 mod mcp;
 mod netpolicy;
+mod permissions;
 mod platform;
 mod relay;
 mod session_kind;
@@ -73,6 +74,10 @@ enum Cmd {
     /// desktop) and host it as that session's user. Linux, X11.
     #[cfg(target_os = "linux")]
     Service(service::ServiceArgs),
+    /// Show or request the macOS permissions a host needs (Screen Recording,
+    /// Accessibility). Exit code 0 = all granted.
+    #[cfg(target_os = "macos")]
+    Permissions(permissions::PermissionsArgs),
     /// Run a self-hosted session relay (see `fd-relay` binary).
     Relay {
         /// Listen address (localhost / LAN / Tailscale).
@@ -150,6 +155,8 @@ fn main() -> Result<()> {
         Cmd::Consent(a) => consent::run(a),
         #[cfg(target_os = "linux")]
         Cmd::Service(a) => service::run(&dir, a),
+        #[cfg(target_os = "macos")]
+        Cmd::Permissions(a) => permissions::run(a),
     }
 }
 

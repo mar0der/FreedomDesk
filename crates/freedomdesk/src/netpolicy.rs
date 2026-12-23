@@ -25,13 +25,33 @@ pub fn is_private(ip: IpAddr) -> bool {
     }
 }
 
+/// Where to find the `tailscale` command. On macOS it is usually not on the PATH
+/// (never on launchd's): the app's own binary doubles as the CLI.
+const TAILSCALE: &[&str] = if cfg!(target_os = "macos") {
+    &[
+        "tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale",
+    ]
+} else {
+    &["tailscale"]
+};
+
 /// This machine's Tailscale IPv4, if Tailscale is installed and up.
 pub fn tailscale_ipv4() -> Option<IpAddr> {
-    let out = std::process::Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()
+    TAILSCALE.iter().find_map(|bin| {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(["ip", "-4"]);
+        if cfg!(target_os = "macos") {
+            cmd.env("TAILSCALE_BE_CLI", "1"); // never open the app's window
+        }
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()
+    })
 }
 
 pub fn resolve_bind(bind: Option<&str>, port: u16, allow_public: bool) -> Result<SocketAddr> {

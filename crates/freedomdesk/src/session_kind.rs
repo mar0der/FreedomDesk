@@ -6,6 +6,7 @@
 //! and passes them to the host (`--console-class`, `--console-session`); a
 //! host started by hand uses `$XDG_SESSION_ID` if set. The lock state comes
 //! from loginctl's `LockedHint` (set by GNOME's screen shield and others).
+//! On macOS both come from the window server's session dictionary.
 
 use crate::authorized::Scopes;
 
@@ -34,12 +35,44 @@ pub fn login_gate(kind: SessionKind, scopes: Scopes) -> Result<(), &'static str>
     }
 }
 
+/// The probe for this platform. `class` / `session` come from
+/// `freedomdesk service` (Linux) and are unused on macOS.
+pub fn default_probe(class: Option<String>, session: Option<String>) -> std::sync::Arc<dyn SessionProbe> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (class, session);
+        std::sync::Arc::new(MacProbe)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::sync::Arc::new(LoginctlProbe::new(class, session))
+    }
+}
+
+/// Window-server probe. Anything but this user's own unlocked desktop needs
+/// the `login` scope.
+#[cfg(target_os = "macos")]
+struct MacProbe;
+
+#[cfg(target_os = "macos")]
+impl SessionProbe for MacProbe {
+    fn kind(&self) -> SessionKind {
+        match fd_capture::console_state() {
+            fd_capture::ConsoleState::Desktop => SessionKind::Desktop,
+            fd_capture::ConsoleState::Locked => SessionKind::Locked,
+            fd_capture::ConsoleState::NotOnConsole => SessionKind::Greeter,
+        }
+    }
+}
+
 /// loginctl-backed probe.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub struct LoginctlProbe {
     class: Option<String>,
     session: Option<String>,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl LoginctlProbe {
     pub fn new(class: Option<String>, session: Option<String>) -> LoginctlProbe {
         let session = session.or_else(|| std::env::var("XDG_SESSION_ID").ok()).filter(|s| valid_session_id(s));
@@ -47,6 +80,7 @@ impl LoginctlProbe {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 /// loginctl session ids are short alphanumerics (e.g. "2", "c1").
 fn valid_session_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric())
@@ -71,6 +105,7 @@ impl SessionProbe for LoginctlProbe {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 /// `Key=Value` lines from `loginctl show-session` → kind.
 pub fn classify(props: &str) -> SessionKind {
     let get = |k: &str| props.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);

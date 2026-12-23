@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use crate::authorized::{AccessList, Decision, Kind, KillState, Scopes};
-use crate::session_kind::{login_gate, LoginctlProbe, SessionKind, SessionProbe};
+use crate::session_kind::{self, login_gate, SessionKind, SessionProbe};
 
 #[derive(clap::Args, Clone)]
 pub struct HostArgs {
@@ -51,6 +51,12 @@ pub struct HostArgs {
     /// (legacy behaviour; for latency comparisons).
     #[arg(long, hide = true)]
     cursor_in_video: bool,
+    /// macOS host: the viewer's Ctrl presses Command, so Ctrl+C (and Cmd+C on a
+    /// Mac viewer, which is sent as Ctrl+C) copies. Control is then only on the
+    /// right Ctrl key. Agent keys are not remapped.
+    #[arg(long)]
+    #[cfg_attr(not(target_os = "macos"), arg(hide = true))]
+    ctrl_as_command: bool,
     /// Exit after the first session ends (useful for tests).
     #[arg(long)]
     once: bool,
@@ -180,8 +186,8 @@ const PROMPT_COOLDOWN: Duration = Duration::from_secs(60);
 const VIEWER_SILENCE: Duration = Duration::from_secs(20);
 
 pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
-    if !cfg!(target_os = "linux") {
-        bail!("hosting is Linux-only for now (macOS/Windows hosts are milestone M7); this build can view other machines");
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        bail!("hosting works on Linux and macOS only for now (Windows hosts are milestone M7); this build can view other machines");
     }
     let identity = if args.identity_stdin {
         use std::io::Read;
@@ -206,7 +212,7 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
         shutting_down: AtomicBool::new(false),
         active_socket: Mutex::new(None),
         pre_auth: AtomicUsize::new(0),
-        probe: Arc::new(LoginctlProbe::new(args.console_class.clone(), args.console_session.clone())),
+        probe: session_kind::default_probe(args.console_class.clone(), args.console_session.clone()),
         prompt_cooldown: Mutex::new(HashMap::new()),
     });
     {
@@ -246,6 +252,8 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
             token,
         };
         println!("Registering with relay {relay_url} (session {session}) …");
+        #[cfg(target_os = "macos")]
+        crate::permissions::prepare_host(!args.identity_stdin);
         let mut failures = 0u32;
         loop {
             if shared.shutting_down.load(Ordering::SeqCst) {
@@ -299,6 +307,9 @@ pub fn run(dir: &Path, args: HostArgs) -> Result<()> {
     if !listed.is_empty() {
         println!("Authorised viewers file: {} entr{} (re-read on each connection)", listed.len(), if listed.len() == 1 { "y" } else { "ies" });
     }
+    // After binding, so a host that cannot listen does not show prompts.
+    #[cfg(target_os = "macos")]
+    crate::permissions::prepare_host(!args.identity_stdin);
     for conn in listener.incoming() {
         let stream = match conn {
             Ok(s) => s,
@@ -392,6 +403,12 @@ fn handle(shared: &Shared, stream: TcpStream) -> Result<()> {
     }
     if let Err(why) = login_gate(shared.probe.kind(), grant.scopes) {
         audit(shared, &peer, &viewer_name, &fp, &format!("refused: {why}"), Duration::ZERO);
+        deny(&mut session.writer, why)?;
+        return Ok(());
+    }
+    if let Some(why) = crate::permissions::capture_block() {
+        log::error!("refusing {viewer_name}: Screen Recording permission is missing (see `freedomdesk permissions`)");
+        audit(shared, &peer, &viewer_name, &fp, "refused: no screen recording permission", Duration::ZERO);
         deny(&mut session.writer, why)?;
         return Ok(());
     }
@@ -676,10 +693,29 @@ fn out_bounds(args: &HostArgs, r: ViewReq, scale_permille: u32) -> (u32, u32) {
     (w, h)
 }
 
-fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_caps: u32, grant: &Grant, fp: &str) -> Result<SessionEnd> {
+/// Hints for the capture backend (macOS scales and paces by itself; X11 ignores them).
+fn capture_options(args: &HostArgs) -> fd_capture::CaptureOptions {
+    fd_capture::CaptureOptions {
+        max_width: args.max_width,
+        max_height: args.max_height,
+        fps: args.fps,
+        draw_cursor: args.cursor_in_video,
+    }
+}
+
+fn stream_session(shared: &Shared, mut session: Session, viewer_name: &str, viewer_caps: u32, grant: &Grant, fp: &str) -> Result<SessionEnd> {
     let started_ms = crate::authorized::now_ms();
     let args = &shared.args;
-    let mut capturer = fd_capture::open_default().context("opening screen capture")?;
+    let mut capturer = match fd_capture::open_with(&capture_options(args)) {
+        Ok(c) => c,
+        Err(e) => {
+            // A Mac can refuse at any time (permission, no display): tell the viewer why.
+            if cfg!(target_os = "macos") {
+                let _ = deny(&mut session.writer, &format!("the host cannot capture its screen: {e:#}"));
+            }
+            return Err(e.context("opening screen capture"));
+        }
+    };
     // The viewer draws the pointer itself (instant feedback); keep it out of the video.
     capturer.set_draw_cursor(args.cursor_in_video);
     let (sw, sh) = capturer.size();
@@ -695,7 +731,8 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
     let injector = if !grant.scopes.control {
         None
     } else {
-        match fd_input::open_default(sw, sh) {
+        let opts = fd_input::Options { ctrl_as_command: args.ctrl_as_command && grant.kind != Kind::Agent };
+        match fd_input::open_with(sw, sh, opts) {
             Ok(i) => Some(i),
             Err(e) => {
                 log::warn!("input injection unavailable ({e:#}); session is view-only");
@@ -1020,7 +1057,7 @@ fn stream_session(shared: &Shared, session: Session, viewer_name: &str, viewer_c
                             // xrandr may still be mid-change: retry briefly.
                             let mut tries = 0;
                             capturer = loop {
-                                match fd_capture::open_default() {
+                                match fd_capture::open_with(&capture_options(&args)) {
                                     Ok(c) => break c,
                                     Err(e) if tries < 10 => {
                                         tries += 1;
