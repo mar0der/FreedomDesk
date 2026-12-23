@@ -39,7 +39,7 @@ jobs:
           path: dist/*
 
   macos:
-    name: macOS aarch64 (viewer)
+    name: macOS aarch64 (host + viewer)
     runs-on: macos-latest  # Apple Silicon
     steps:
       - uses: actions/checkout@v4
@@ -47,14 +47,18 @@ jobs:
         run: brew install nasm || true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # Host-side crates compile to "unsupported" stubs on macOS; test the portable ones.
-      - run: cargo test --locked -p fd-proto -p fd-crypto -p fd-codec -p freedomdesk
+      - run: cargo test --locked -p fd-proto -p fd-crypto -p fd-codec -p fd-capture -p fd-input -p freedomdesk
       - run: cargo build --release -p freedomdesk --locked
       - name: Smoke
         run: |
           ./target/release/freedomdesk --version
           ./target/release/freedomdesk --config-dir "$RUNNER_TEMP/fd" id
-          if ./target/release/freedomdesk --config-dir "$RUNNER_TEMP/fd" host --bind 127.0.0.1; then exit 1; fi
+          ./target/release/freedomdesk permissions || true
+          if ./target/release/freedomdesk --config-dir "$RUNNER_TEMP/fd" host --bind 0.0.0.0; then exit 1; fi
+          # The host must come up and stay up, with or without permissions.
+          ./target/release/freedomdesk --config-dir "$RUNNER_TEMP/fd" host --bind 127.0.0.1 & pid=$!
+          sleep 5; kill -0 $pid; kill $pid
+          scripts/macos-host-agent.sh print | plutil -lint -
       - name: Package
         run: |
           mkdir -p dist
@@ -85,4 +89,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" --prerelease \
             --title "FreedomDesk $GITHUB_REF_NAME" \
-            --notes "Pre-release. Linux x86_64 host+viewer, macOS aarch64 viewer. Unsigned builds; verify the .sha256 files. See docs/TESTING.md."
+            --notes "Pre-release. Linux x86_64 host+viewer, macOS aarch64 host+viewer. Unsigned builds; verify the .sha256 files. See docs/TESTING.md."
